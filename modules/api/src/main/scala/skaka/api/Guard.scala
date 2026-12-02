@@ -36,7 +36,7 @@ object Guard {
       "style-src 'self' 'unsafe-inline'",
       s"img-src 'self' data: blob: https:$idpImg",
       "media-src 'self' blob:",
-      s"connect-src 'self'$rum",
+      s"connect-src 'self'$rum${sbirds.http.SecurityHeaders.ssoOrigin.fold("")(" " + _)}",
       "font-src 'self'",
       "object-src 'none'",
       "base-uri 'self'",
