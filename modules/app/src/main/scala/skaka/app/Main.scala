@@ -137,7 +137,7 @@ object Main extends IOApp.Simple {
         )) <+> RumRoutes.routes <+> new PushRoutes(pushStore, push, sess).routes
         // ログイン・OAuth の認可は IP ごとに回数を制限する（本文の上限・ヘッダーの内側）
         limited = RateLimit(app, cfg.api.rateLimit)
-        all = Guard(cfg.staticDir.fold(limited)(d => limited <+> spa(d)))
+        all = Guard(cfg.staticDir.fold(limited)(d => limited <+> spa(d, sess.appNames)))
         // 会議の WebSocket（/ws）は接続の数（skaka.ws.connections）で見るので、スパンにはしない
         traced <- HttpTelemetry.middleware(List("/api", "/auth", "/oauth", "/mcp"))
         _ <- EmberServerBuilder.default[IO]
@@ -208,10 +208,11 @@ object Main extends IOApp.Simple {
     Periodic.run(1.minute, 1.hour, ErrorCode.PurgeFailed)(IO.realTimeInstant.flatMap(users.purgeExpired)).void
 
   /** ビルド済みの画面の配信. 存在しないパスは index.html（SPA）. */
-  private def spa(dir: String): HttpRoutes[IO] =
+  private def spa(dir: String, names: Request[IO] => IO[Map[String, String]]): HttpRoutes[IO] =
     Spa.routes(
       dir,
       Spa.firstSegment("api", "auth", "oauth", "ws", "mcp", "healthz"),
-      notFound = Errors.respond(ErrorCode.PageNotFound)
+      notFound = Errors.respond(ErrorCode.PageNotFound),
+      appNames = names
     )
 }
