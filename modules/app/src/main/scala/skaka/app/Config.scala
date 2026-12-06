@@ -22,7 +22,7 @@ object Config {
       dbUser <- required("DATABASE_USER")
       dbPass <- required("DATABASE_PASSWORD")
       pub <- required("PUBLIC_URL").map(_.stripSuffix("/"))
-      // 開発用のログインは名前だけでだれにでもなれるので、手元（localhost）の URL でしか使わせない（sbirds.http.Env.devLogin）
+      // 開発用のログインは名前だけでだれにでもなれるので、手元（localhost）かプレビューの URL でしか使わせない（sbirds.http.Env.devLogin）
       devLogin <- devLogin(pub)
       // IP ごとの回数の制限（RATE_LIMIT_AUTH・RATE_LIMIT_PUBLIC・TRUSTED_PROXIES. 0 で制限しない）
       rate <- sbirds.http.RateLimitConfig.fromEnv()
