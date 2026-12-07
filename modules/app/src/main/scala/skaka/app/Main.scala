@@ -19,6 +19,7 @@ import skaka.core.ErrorCode
 import scala.concurrent.duration.*
 
 final case class AppConfig(port: Int,
+                           bindHost: com.comcast.ip4s.Host,
                            db: DbConfig,
                            oidc: Option[OidcConfig],
                            api: ApiConfig,
@@ -143,7 +144,7 @@ object Main extends IOApp.Simple {
         // 会議の WebSocket（/ws）は接続の数（skaka.ws.connections）で見るので、スパンにはしない
         traced <- HttpTelemetry.middleware(List("/api", "/auth", "/oauth", "/mcp"))
         _ <- EmberServerBuilder.default[IO]
-          .withHost(ipv4"0.0.0.0")
+          .withHost(cfg.bindHost)
           .withPort(Port.fromInt(cfg.port).getOrElse(port"8080"))
           .withShutdownTimeout(5.seconds)
           // 会議のやり取りの1つのメッセージの上限（大きなフレームでメモリを使い切らせない）

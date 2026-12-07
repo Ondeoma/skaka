@@ -24,6 +24,8 @@ object Config {
       pub <- required("PUBLIC_URL").map(_.stripSuffix("/"))
       // 開発用のログインは名前だけでだれにでもなれるので、手元（localhost）かプレビューの URL でしか使わせない（sbirds.http.Env.devLogin）
       devLogin <- devLogin(pub)
+      // 待ち受けるアドレス（BIND_HOST. 既定 0.0.0.0. 開発用のログインのときは 127.0.0.1）
+      bind <- bindHost(devLogin)
       // IP ごとの回数の制限（RATE_LIMIT_AUTH・RATE_LIMIT_PUBLIC・TRUSTED_PROXIES. 0 で制限しない）
       rate <- sbirds.http.RateLimitConfig.fromEnv()
       ice <- IceConfig.fromEnv()
@@ -61,6 +63,7 @@ object Config {
       }
     } yield AppConfig(
       port = int("HTTP_PORT").getOrElse(8080),
+      bindHost = bind,
       db = DbConfig(dbUrl, dbUser, dbPass, int("DATABASE_POOL_SIZE").getOrElse(10)),
       oidc = oidc,
       api = ApiConfig(
