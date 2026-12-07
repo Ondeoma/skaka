@@ -43,7 +43,7 @@ object Main extends IOApp.Simple {
   def run: IO[Unit] =
     for {
       cfg <- Config.load
-      n <- migrateWithRetry(cfg)
+      n <- Database.migrateWithRetry(cfg.db)
       _ <- sbirds.observe.Log.println(s"[skaka] database migrated ($n migration(s) applied)")
       _ <- (for {
         _ <- Telemetry.resource("skaka", version, runtime)
@@ -116,7 +116,8 @@ object Main extends IOApp.Simple {
           case Right(m) => sbirds.observe.Log.println(s"[skaka] OIDC: ${m.issuer}")
           case Left(e) => Errors.report(ErrorCode.OidcDiscoveryFailed, e.getMessage)
         }))
-        _ <- purgeLoop(users).background
+        // 定期処理を複数台のうち1ノードだけで動かすリース（ノードの名前は NODE_ID か、ホスト名と乱数）
+        _ <- purgeLoop(users, new JobLock(xa, sbirds.http.Env.nodeId)).background
         app = health(xa) <+> ApiRoutes(ApiRoutes.Deps(
           oidc,
           users,
@@ -153,15 +154,6 @@ object Main extends IOApp.Simple {
         _ <- Resource.eval(sbirds.observe.Log.println(s"[skaka] listening on :${cfg.port} (${cfg.api.publicUrl})"))
       } yield ()).useForever
     } yield ()
-
-  /** DB が使えるまで待ってからマイグレーションする. */
-  private def migrateWithRetry(cfg: AppConfig, attempt: Int = 1): IO[Int] =
-    Database.migrate(cfg.db).handleErrorWith { e =>
-      if attempt >= 60 then IO.raiseError(e)
-      else
-        sbirds.observe.Log.println(s"[skaka] database not ready (${e.getMessage.take(120)}); retry $attempt/60") *>
-          IO.sleep(2.seconds) *> migrateWithRetry(cfg, attempt + 1)
-    }
 
   /** DB から定期的に読むメトリクス（skorimako のダッシュボード・アラート用）. */
   private def gauges(xa: doobie.Transactor[IO]): Resource[IO, Unit] = {
@@ -203,9 +195,11 @@ object Main extends IOApp.Simple {
   private def health(xa: doobie.Transactor[IO]): HttpRoutes[IO] =
     Health.routes(Database.ping(xa), "ok", e => Errors.report(ErrorCode.HealthCheckFailed, e.toString, e))
 
-  /** 期限の切れたセッション・ログイン途中の状態を消す（1時間ごと）. */
-  private def purgeLoop(users: UserStore): IO[Unit] =
-    Periodic.run(1.minute, 1.hour, ErrorCode.PurgeFailed)(IO.realTimeInstant.flatMap(users.purgeExpired)).void
+  /** 期限の切れたセッション・ログイン途中の状態を消す（1時間ごと. 複数台の構成では1ノードだけが動く）. */
+  private def purgeLoop(users: UserStore, lock: JobLock): IO[Unit] =
+    Periodic.run(1.minute, 1.hour, ErrorCode.PurgeFailed)(lock.exclusive("purge", 50.minutes)(
+      IO.realTimeInstant.flatMap(users.purgeExpired).void
+    )).void
 
   /** ビルド済みの画面の配信. 存在しないパスは index.html（SPA）. */
   private def spa(dir: String, names: Request[IO] => IO[Map[String, String]]): HttpRoutes[IO] =

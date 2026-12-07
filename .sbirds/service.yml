@@ -1,0 +1,12 @@
+# sbirds-deploy が読む、組み合わせのための宣言（書き方は sbirds-deploy の README）
+needs: [postgres]
+ha: false               # 1 台だけ. 会議室の状態・入るための切符・録画中のファイルがノードのメモリとディスクにあり、同じ会議室の人が別のノードに分かれると互いに見えない. 起動時の後始末も全ノードの会議・録画を終わらせる
+links:                  # 連携して使う相手（相手も入れたときだけ張る）
+  skawau: {scopes: [read, write]}
+  skuaka: {via: url}  # URL だけを渡す
+  skakapo: {via: url}  # URL だけを渡す
+secrets:                # サービス固有の秘密の値と、その作り方（token・base64-32・input・optional）
+  SECRET_KEY: token
+  WHISPER_API_KEY: optional
+dirs:                   # 書き込むディレクトリ（state: /var/lib/<サービス>/…・cache: /var/cache/<サービス>/…）
+  RECORDING_DIR: state
