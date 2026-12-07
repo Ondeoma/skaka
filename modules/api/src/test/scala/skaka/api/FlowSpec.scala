@@ -143,6 +143,7 @@ class FlowSpec extends munit.CatsEffectSuite {
         recs,
         links,
         new OAuthStore(xa),
+        sbirds.auth.IdpDirectory.none,
         Some(rec),
         Some(FakeStt),
         Some(mins)
@@ -247,6 +248,22 @@ class FlowSpec extends munit.CatsEffectSuite {
       gone <- call(t, Method.GET, "/api/me")
       _ = assertEquals(gone.status, Status.Unauthorized)
     } yield ()
+  }
+
+  test("IdP の利用者を先に登録すると招待の候補に出て、ログインしたときに同じ利用者になる") {
+    val sub = s"test:${UUID.randomUUID()}"
+    val name = s"先に登録${UUID.randomUUID().toString.take(8)}"
+    Database.transactor(dbCfg).use { xa =>
+      val users = new UserStore(xa)
+      for {
+        _ <- users.preRegister(sub, name, Some("pre@example.com"))
+        _ <- users.preRegister(sub, "別の名前", None) // すでにあれば何もしない
+        found <- users.search(name, 20)
+        _ = assertEquals(found.map(_.name), List(name))
+        u <- users.upsert(sub, name, Some("pre@example.com"), None)
+        _ = assertEquals(u.id, found.head.id)
+      } yield ()
+    }
   }
 
   test("会議室: 作成・変更は持ち主だけ・自分の会議室は削除できない・X-Skaka のない更新は断る") {

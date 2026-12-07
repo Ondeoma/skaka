@@ -19,7 +19,7 @@ import java.util.UUID
 /** ログイン（OIDC・開発用）・ログアウト・自分の情報・ユーザーの検索. */
 final class AuthRoutes(d: ApiRoutes.Deps) extends RouteSupport {
 
-  import d.{oidc, users, rooms, cfg}
+  import d.{oidc, users, rooms, cfg, idp}
   val sessions: SessionAuth = d.sessions
 
   val routes: HttpRoutes[IO] = HttpRoutes.of[IO] {
@@ -177,7 +177,11 @@ final class AuthRoutes(d: ApiRoutes.Deps) extends RouteSupport {
     }
 
   private def getUsers(req: Request[IO]): IO[Response[IO]] =
-    authed(req)(_ => users.search(param(req, "q").getOrElse(""), 20).flatMap(Ok(_)))
+    authed(req) { _ =>
+      val q = param(req, "q").getOrElse("")
+      // IdP にいて、まだ skaka にログインしたことのない人も候補に出す（先に登録して、ほかの利用者と同じに扱う）
+      idp.preload(q)(u => users.preRegister(u.sub, u.name, u.email)) *> users.search(q, 20).flatMap(Ok(_))
+    }
 
   private def getTokens(req: Request[IO]): IO[Response[IO]] =
     interactive(req)(u => users.tokens(u.id).flatMap(Ok(_)))

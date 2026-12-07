@@ -9,7 +9,7 @@ import org.http4s.*
 import org.http4s.ember.client.EmberClientBuilder
 import org.http4s.ember.server.EmberServerBuilder
 import skaka.api.*
-import sbirds.auth.{Crypto, OidcClient, OidcConfig}
+import sbirds.auth.{Crypto, IdpDirectory, OidcClient, OidcConfig}
 import skaka.auth.SecretBox
 import skaka.db.*
 import sbirds.observe.{HttpClientTelemetry, HttpTelemetry, Metrics, RumRoutes, Telemetry}
@@ -132,6 +132,7 @@ object Main extends IOApp.Simple {
           recs,
           sklinks,
           new OAuthStore(xa),
+          new IdpDirectory(http, cfg.oidc),
           recorder,
           stt,
           minutes

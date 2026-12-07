@@ -163,6 +163,7 @@ OpenID Connect の Discovery（`/.well-known/openid-configuration`）に対応�
 - Redirect URI: `${PUBLIC_URL}/auth/callback`
 - ログアウト後の戻り先（post_logout_redirect_uri）: `${PUBLIC_URL}/`
 - ID トークンに `email`・`name` があると、会議の予定に招待する相手（skuaka）や、録画を共有する相手（skawau）を探せます
+- IdP が sruru なら、まだ一度も skaka にログインしていない人も招待する相手の候補に出ます（探すときに sruru の利用者を先に登録する）
 
 ## API トークンと MCP
 

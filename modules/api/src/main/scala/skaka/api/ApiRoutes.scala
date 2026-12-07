@@ -22,6 +22,7 @@ object ApiRoutes {
                         recordings: RecordingStore,
                         skawauLinks: SkawauStore,
                         oauth: OAuthStore,
+                        idp: sbirds.auth.IdpDirectory,
                         recorder: Option[Recorder] = None,
                         stt: Option[SpeechToText] = None,
                         minutes: Option[MinutesService] = None)
