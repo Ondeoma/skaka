@@ -36,8 +36,8 @@ object UserCols {
 /** ユーザー・セッション・ログイン途中の状態. */
 final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
 
-  private val cols = fr"app_user.id, sub, name, email," ++ UserCols.avatar("app_user") ++
-    fr", timezone, disabled, avatar_version is not null"
+  private val cols = fr"app_user.id, app_user.sub, app_user.name, app_user.email," ++ UserCols.avatar("app_user") ++
+    fr", app_user.timezone, app_user.disabled, app_user.avatar_version is not null"
 
   /** ログインのたびに作成・更新する（名前・メール・アイコンは IdP の値に合わせる）. */
   def upsert(sub: String, name: String, email: Option[String], avatar: Option[String]): IO[User] = tx(
@@ -112,12 +112,18 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
     sql"insert into session (token_hash, user_id, id_token, expires_at) values ($hash, $userId, $idToken, $expires)".update.run.void
   )
 
+  /** 有効なセッションの持ち主（無効にされた人は None. 1回の問い合わせで引く）. */
   def findSession(hash: Array[Byte], now: Instant): IO[Option[User]] = tx(
-    sql"select user_id from session where token_hash = $hash and expires_at > $now".query[UUID].option.flatMap {
-      case None => none[User].pure[ConnectionIO]
-      case Some(uid) => findC(uid).map(_.filterNot(_.disabled))
-    }
+    (fr"select" ++ cols ++ fr"""from session join app_user on app_user.id = session.user_id
+          where session.token_hash = $hash and session.expires_at > $now and not app_user.disabled""").query[
+      User
+    ].option
   )
+
+  /** ids のうち、有効な（無効にされていない）利用者. */
+  def activeIds(ids: Set[UUID]): IO[Set[UUID]] =
+    if ids.isEmpty then IO.pure(Set.empty)
+    else tx(sql"select id from app_user where id = any(${ids.toArray}) and not disabled".query[UUID].to[Set])
 
   /** セッションの ID トークン（OIDC でログインしたとき）. */
   def sessionIdToken(hash: Array[Byte]): IO[Option[String]] =
@@ -127,9 +133,12 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
   def deleteSession(hash: Array[Byte]): IO[Option[String]] =
     tx(sql"delete from session where token_hash = $hash returning id_token".query[Option[String]].option.map(_.flatten))
 
+  /** 期限の切れたセッション・ログイン途中の状態と、失効・期限切れから 30 日たった API トークンを消す. */
   def purgeExpired(now: Instant): IO[Unit] = tx(sql"delete from session where expires_at < $now".update.run *>
     sql"delete from login_state where created_at < now() - interval '1 hour'".update.run *>
-    sql"delete from oauth_state where expires_at < $now".update.run.void)
+    sql"delete from oauth_state where expires_at < $now".update.run *>
+    sql"""delete from api_token where revoked_at < $now - interval '30 days'
+            or expires_at < $now - interval '30 days'""".update.run.void)
 
   // ---------------------------------------------------------------- API トークン
 
@@ -167,16 +176,15 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
     )
   )
 
-  /** 有効なトークンの持ち主とスコープ. 最後に使った日時は1分に1回だけ書く. */
-  def findToken(hash: Array[Byte], now: Instant): IO[Option[(User, UUID, String)]] = tx(
-    sql"""select id, user_id, scope from api_token
-          where token_hash = $hash and revoked_at is null and (expires_at is null or expires_at > $now)"""
-      .query[(UUID, UUID, String)].option.flatMap {
-        case None => none[(User, UUID, String)].pure[ConnectionIO]
-        case Some((id, uid, scope)) =>
-          sql"update api_token set last_used_at = $now where id = $id and (last_used_at is null or last_used_at < $now - interval '1 minute')".update.run *>
-            findC(uid).map(_.filterNot(_.disabled).map(u => (u, id, scope)))
-      }
+  /** 有効なトークンの持ち主・トークンの ID・スコープ・OAuth で発行した相手（OAUTH_CLIENTS の id）. 最後に使った日時は1分に1回だけ書く. */
+  def findToken(hash: Array[Byte], now: Instant): IO[Option[(User, UUID, String, Option[String])]] = tx(
+    (fr"select" ++ cols ++
+      fr""", t.id, t.scope, t.oauth_client from api_token t join app_user on app_user.id = t.user_id
+          where t.token_hash = $hash and t.revoked_at is null and (t.expires_at is null or t.expires_at > $now)
+            and not app_user.disabled""")
+      .query[(User, UUID, String, Option[String])].option.flatTap(_.traverse_((_, id, _, _) =>
+        sql"update api_token set last_used_at = $now where id = $id and (last_used_at is null or last_used_at < $now - interval '1 minute')".update.run
+      ))
   )
 
   // ---------------------------------------------------------------- ログイン途中の状態（OIDC）

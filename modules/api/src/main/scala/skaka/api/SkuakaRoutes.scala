@@ -13,7 +13,7 @@ import skaka.core.RoomLinks
 import skaka.db.*
 import skaka.shared.*
 
-import java.time.{Instant, LocalDate, ZoneId}
+import java.time.{LocalDate, ZoneId}
 import java.util.UUID
 import scala.util.Try
 
@@ -108,14 +108,23 @@ final class SkuakaRoutes(d: ApiRoutes.Deps, roomRoutes: RoomRoutes) extends Rout
       (c, t) = ct
       title <- EitherT.fromEither[IO](Check.name(r.title, "タイトル", 200).left.map(AppError(ErrorCode.InvalidInput, _)))
       _ <- EitherT.fromEither[IO](Check.text(r.description, "説明", 5000).left.map(AppError(ErrorCode.InvalidInput, _)))
-      se <- EitherT.fromEither[IO]((Try(Instant.parse(r.start)).toOption, Try(Instant.parse(r.end)).toOption) match {
+      emails = r.attendees.map(_.trim).filter(_.contains("@")).distinct
+      _ <- EitherT.fromEither[IO](Either.cond(
+        emails.size <= MaxAttendees,
+        (),
+        AppError(ErrorCode.InvalidInput, s"招待する人は $MaxAttendees 人までにしてください")
+      ))
+      se <- EitherT.fromEither[IO]((Dates.instant(r.start), Dates.instant(r.end)) match {
         case (Some(s), Some(e)) if e.isAfter(s) => Right(s -> e)
         case (Some(_), Some(_)) => Left(AppError(ErrorCode.EventEndBeforeStart))
         case _ => Left(AppError(ErrorCode.EventTimeInvalid))
       })
       (s, e) = se
-      me <- sk(c, t, Method.GET, "/api/me")
-      cals <- sk(c, t, Method.GET, "/api/calendars")
+      mc <- EitherT((
+        sk(c, t, Method.GET, "/api/me").value,
+        sk(c, t, Method.GET, "/api/calendars").value
+      ).parMapN(_.product(_)))
+      (me, cals) = mc
       myId = me.hcursor.get[UUID]("id").toOption
       cal <- EitherT.fromOption[IO](
         cals.asArray.toList.flatten.map(_.hcursor).find(x =>
@@ -128,14 +137,14 @@ final class SkuakaRoutes(d: ApiRoutes.Deps, roomRoutes: RoomRoutes) extends Rout
           .flatMap(_.get[UUID]("id").toOption),
         AppError(ErrorCode.SkuakaNoWritableCalendar)
       )
-      emails = r.attendees.map(_.trim).filter(_.contains("@")).distinct
-      found <- emails.traverse(m =>
+      // 招待する人を探す（4 人ずつ並べて）
+      found <- EitherT(IO.parTraverseN(4)(emails)(m =>
         sk(c, t, Method.GET, s"/api/users?q=${enc(m)}").map(js =>
           m -> js.asArray.toList.flatten.map(
             _.hcursor
           ).find(_.get[String]("email").exists(_.equalsIgnoreCase(m))).flatMap(_.get[UUID]("id").toOption)
-        )
-      )
+        ).value
+      ).map(_.sequence))
       room <-
         EitherT.liftF(rooms.create(u.id, RoomReq(title.take(100), r.description.take(2000), r.guestAccess, r.lobby)))
       url = s"${cfg.publicUrl}/r/${room.code}"
@@ -200,6 +209,9 @@ final class SkuakaRoutes(d: ApiRoutes.Deps, roomRoutes: RoomRoutes) extends Rout
   /** skuaka の予定に会議室を付けた・会議の予定を立てた数（メトリクス）. */
   private def count(action: String): IO[Unit] = sbirds.observe.Metrics.count("skaka.skuaka.events", "action" -> action)
 
-  private def date(s: Option[String]): Option[LocalDate] = s.flatMap(x => Try(LocalDate.parse(x)).toOption)
+  /** 会議の予定に招待できる人数（1人ずつ skuaka で探すので上限を置く）. */
+  private val MaxAttendees = 100
+
+  private def date(s: Option[String]): Option[LocalDate] = s.flatMap(Dates.date)
 
 }

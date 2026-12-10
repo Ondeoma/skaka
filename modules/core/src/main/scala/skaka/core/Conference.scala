@@ -44,6 +44,7 @@ enum Effect {
  * peers は入っている人、waiting は待機室の人. rows は参加者の履歴の行の id（参加者 → 行）. hostUsers は主催者にされた人
  * （出入りしても主催者のまま）. recording は録画中であること（録画そのものは録画する人の画面とサーバーの Recorder が行う）.
  * transcribing は文字起こし中であること（音声は話す人の端末が送り、サーバーの Transcriber が文字にする）.
+ * removed は、この会議の間に退出させられた人（ユーザー ID. 入り直すと待機室へ回す. 会議が終わると消える）.
  */
 final case class Live(roomId: UUID,
                       ownerId: UUID,
@@ -57,7 +58,8 @@ final case class Live(roomId: UUID,
                       rows: Map[String, UUID] = Map.empty,
                       hostUsers: Set[UUID] = Set.empty,
                       recording: Option[RecordingNotice] = None,
-                      transcribing: Option[TranscribeNotice] = None) {
+                      transcribing: Option[TranscribeNotice] = None,
+                      removed: Set[UUID] = Set.empty) {
   def isEmpty: Boolean = peers.isEmpty && waiting.isEmpty
   def peer(id: String): Option[PeerInfo] = peers.find(_.id == id)
   def hostPresent: Boolean = peers.exists(_.host)
@@ -73,6 +75,18 @@ object Conference {
   val ChatHistory = 300
   val MaxPeers = 50
 
+  /** 待機室に待てる人数（入っている人とは別に数える. ゲストが待機室を埋めても、会議に入れなくならないように）. */
+  val MaxWaiting = 20
+
+  /** 中継する SDP・ICE の大きさの上限（JSON の文字数. SDP は数 KB）. */
+  val MaxSignal = 16 * 1024
+
+  /** 画面共有の MediaStream の id の長さの上限. */
+  val MaxScreenId = 100
+
+  /** エラーを知らせるメッセージ（文言とコードは ErrorCode）. */
+  def error(c: ErrorCode): ServerMsg = ServerMsg.Error(c.message, c.code)
+
   private type R = (Live, List[Effect])
 
   private def to(ps: Iterable[PeerInfo], msg: ServerMsg): List[Effect] = ps.toList.map(p => Effect.Send(p.id, msg))
@@ -84,21 +98,28 @@ object Conference {
   private def closeWith(id: String, reason: String): List[Effect] =
     List(Effect.Send(id, ServerMsg.Closed(reason)), Effect.Disconnect(id))
 
+  private def fail(l: Live, id: String, c: ErrorCode): R = (l, List(Effect.Send(id, error(c))))
+
   /** 主催者か（会議室の持ち主と、この会議で主催者にされた人）. */
   def isHost(l: Live, userId: Option[UUID]): Boolean = userId.exists(u => u == l.ownerId || l.hostUsers(u))
 
   /**
    * 接続した. peer.host は呼ぶ側では決めず、ここで決める.
-   * ゲストはいつも待機室へ. メンバーは lobbyAll のときだけ待機室へ（主催者を除く）. ロック中は主催者だけが入れる.
+   * ゲストはいつも待機室へ. メンバーは lobbyAll のときと、この会議で退出させられた人は待機室へ（主催者を除く）.
+   * ロック中は主催者だけが入れる. 定員は入っている人だけで数え、主催者は満員でも入れる. 待機室には別の上限（MaxWaiting）がある.
    */
   def arrive(l: Live, peer0: PeerInfo, now: Instant, fresh: () => UUID): R = {
     val peer = peer0.copy(host = isHost(l, peer0.userId))
-    if l.peers.size + l.waiting.size >= MaxPeers then (l, closeWith(peer.id, s"この会議室は満員です（$MaxPeers 人まで）"))
-    else if l.locked && !peer.host then (l, closeWith(peer.id, "会議はロックされています。主催者にロックを外してもらってください"))
-    else if peer.guest || (l.lobbyAll && !peer.host) then {
-      val l2 = l.copy(waiting = l.waiting :+ peer)
-      (l2, Effect.Send(peer.id, ServerMsg.Waiting(l2.hostPresent)) :: lobbyNotice(l2))
-    } else admit(l, peer, now, fresh)
+    val toLobby = peer.guest || (!peer.host && (l.lobbyAll || peer.userId.exists(l.removed)))
+    if l.locked && !peer.host then (l, closeWith(peer.id, ErrorCode.MeetingLocked.message))
+    else if toLobby then {
+      if l.waiting.size >= MaxWaiting then (l, closeWith(peer.id, ErrorCode.LobbyFull.message))
+      else {
+        val l2 = l.copy(waiting = l.waiting :+ peer)
+        (l2, Effect.Send(peer.id, ServerMsg.Waiting(l2.hostPresent)) :: lobbyNotice(l2))
+      }
+    } else if l.peers.size >= MaxPeers && !peer.host then (l, closeWith(peer.id, ErrorCode.RoomFull.message))
+    else admit(l, peer, now, fresh)
   }
 
   private def admit(l: Live, peer: PeerInfo, now: Instant, fresh: () => UUID): R = {
@@ -153,7 +174,8 @@ object Conference {
             chat = Vector.empty,
             hostUsers = Set.empty,
             recording = None,
-            transcribing = None
+            transcribing = None,
+            removed = Set.empty
           ),
           row ++ end ++ to(l2.waiting, ServerMsg.Waiting(false))
         )
@@ -186,17 +208,20 @@ object Conference {
     }
 
   private def hostOnly(l: Live, me: PeerInfo)(f: => R): R =
-    if me.host then f else (l, List(Effect.Send(me.id, ServerMsg.Error("主催者だけができる操作です"))))
+    if me.host then f else fail(l, me.id, ErrorCode.HostOnlyAction)
 
   private def update(l: Live, p: PeerInfo): Live = l.copy(peers = l.peers.map(x => if x.id == p.id then p else x))
 
   private def fromPeer(l: Live, me: PeerInfo, msg: ClientMsg, now: Instant, fresh: () => UUID): R = msg match {
     case ClientMsg.Ping() => (l, List(Effect.Send(me.id, ServerMsg.Pong())))
 
+    // 自分あては中継しない（自分のキューに溜められないように）. 大きすぎるものは捨てる
     case ClientMsg.Signal(target, data) =>
-      (l, l.peer(target).map(t => Effect.Send(t.id, ServerMsg.Signal(me.id, data))).toList)
+      if target == me.id || data.noSpaces.length > MaxSignal then (l, Nil)
+      else (l, l.peer(target).map(t => Effect.Send(t.id, ServerMsg.Signal(me.id, data))).toList)
 
-    case ClientMsg.Media(st) =>
+    case ClientMsg.Media(st0) =>
+      val st = st0.copy(screen = st0.screen.map(_.take(MaxScreenId)))
       val p = me.copy(media = st)
       (update(l, p), others(l, me.id, ServerMsg.Media(me.id, st)))
 
@@ -209,7 +234,7 @@ object Conference {
           case Some(t) =>
             l.peer(t) match {
               case Some(tp) => (l, List(Effect.Send(tp.id, ServerMsg.Chat(m)), Effect.Send(me.id, ServerMsg.Chat(m))))
-              case None => (l, List(Effect.Send(me.id, ServerMsg.Error("相手はもう退出しました"))))
+              case None => fail(l, me.id, ErrorCode.PeerGone)
             }
           case None =>
             val save = l.meetingId.map(Effect.SaveChat(_, m, now)).toList
@@ -222,17 +247,26 @@ object Conference {
 
     case ClientMsg.Admit(target) =>
       l.waiting.find(_.id == target) match {
-        case Some(w) if l.canAdmit(me.id) => admit(l, w, now, fresh)
-        case Some(_) => (l, List(Effect.Send(me.id, ServerMsg.Error("待機室の人を入れられるのは主催者です"))))
+        case Some(_) if !l.canAdmit(me.id) => fail(l, me.id, ErrorCode.AdmitHostOnly)
+        case Some(w) if l.peers.size >= MaxPeers && !w.host => fail(l, me.id, ErrorCode.RoomFullOnAdmit)
+        case Some(w) => admit(l, w, now, fresh)
         case None => (l, Nil)
       }
 
     case ClientMsg.Deny(target) =>
-      if !l.canAdmit(me.id) then (l, List(Effect.Send(me.id, ServerMsg.Error("待機室の人を断れるのは主催者です"))))
+      if !l.canAdmit(me.id) then fail(l, me.id, ErrorCode.DenyHostOnly)
       else if !l.waiting.exists(_.id == target) then (l, Nil)
       else {
         val l2 = l.copy(waiting = l.waiting.filterNot(_.id == target))
-        (l2, closeWith(target, "参加が許可されませんでした") ++ lobbyNotice(l2))
+        (l2, closeWith(target, ErrorCode.NotAdmitted.message) ++ lobbyNotice(l2))
+      }
+
+    case ClientMsg.DenyAll() =>
+      if !l.canAdmit(me.id) then fail(l, me.id, ErrorCode.DenyHostOnly)
+      else if l.waiting.isEmpty then (l, Nil)
+      else {
+        val l2 = l.copy(waiting = Vector.empty)
+        (l2, l.waiting.toList.flatMap(w => closeWith(w.id, ErrorCode.NotAdmitted.message)) ++ lobbyNotice(l2))
       }
 
     case ClientMsg.MuteRequest(target) => hostOnly(l, me) {
@@ -241,7 +275,7 @@ object Conference {
       }
 
     case ClientMsg.LowerHand(target) =>
-      if target != me.id && !me.host then (l, List(Effect.Send(me.id, ServerMsg.Error("主催者だけができる操作です"))))
+      if target != me.id && !me.host then fail(l, me.id, ErrorCode.HostOnlyAction)
       else
         l.peer(target) match {
           case Some(p) if p.media.hand =>
@@ -254,10 +288,11 @@ object Conference {
 
     case ClientMsg.Remove(target) => hostOnly(l, me) {
         l.peer(target) match {
-          case Some(t) if t.userId.contains(l.ownerId) =>
-            (l, List(Effect.Send(me.id, ServerMsg.Error("会議室の持ち主は退出させられません"))))
+          case Some(t) if t.userId.contains(l.ownerId) => fail(l, me.id, ErrorCode.OwnerNotRemovable)
           case Some(t) if t.id != me.id =>
-            val (l2, fx) = leave(l, target, now)
+            // 入り直しても待機室へ回す（主催者にされていた人は、主催者からも外す）
+            val marked = t.userId.fold(l)(u => l.copy(removed = l.removed + u, hostUsers = l.hostUsers - u))
+            val (l2, fx) = leave(marked, target, now)
             (l2, closeWith(target, s"${me.name} さんにより会議から退出しました") ++ fx)
           case _ => (l, Nil)
         }
@@ -265,9 +300,8 @@ object Conference {
 
     case ClientMsg.SetHost(target, host) => hostOnly(l, me) {
         l.peer(target) match {
-          case Some(t) if t.guest => (l, List(Effect.Send(me.id, ServerMsg.Error("ゲストは主催者にできません"))))
-          case Some(t) if !host && t.userId.contains(l.ownerId) =>
-            (l, List(Effect.Send(me.id, ServerMsg.Error("会議室の持ち主は主催者のままです"))))
+          case Some(t) if t.guest => fail(l, me.id, ErrorCode.GuestCannotBeHost)
+          case Some(t) if !host && t.userId.contains(l.ownerId) => fail(l, me.id, ErrorCode.OwnerStaysHost)
           case Some(t) if t.host != host =>
             val users = t.userId.fold(l.hostUsers)(u => if host then l.hostUsers + u else l.hostUsers - u)
             // 同じ人のほかの端末も合わせる

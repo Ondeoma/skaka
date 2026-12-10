@@ -13,21 +13,10 @@ import skaka.core.Webm
 import skaka.db.*
 import skaka.shared.*
 
-import java.time.{Instant, ZoneId}
+import java.time.Instant
 import java.time.format.DateTimeFormatter
 import java.util.UUID
 import scala.concurrent.duration.*
-
-/**
- * skawau（ファイル共有）の設定. url は画面から開く URL（許可の画面・録画のリンク）、internalUrl はこのサーバーから呼ぶ URL.
- * dir は録画中の一時ファイルを置くところ、maxBytes は1つの録画の上限.
- */
-final case class SkawauConfig(url: String,
-                              internalUrl: String,
-                              clientId: String,
-                              clientSecret: String,
-                              dir: String,
-                              maxBytes: Long)
 
 /**
  * 録画. 録画する人の画面が会議の映像と音を1つにまとめて MediaRecorder で録り、数秒ごとの断片を順に送ってくる.
@@ -40,6 +29,7 @@ final class Recorder private (store: RecordingStore,
                               hub: Hub,
                               sup: Supervisor[IO],
                               active: Ref[IO, Map[UUID, Recorder.Active]],
+                              starting: Mutex[IO],
                               notices: Notices) {
   import Recorder.*
 
@@ -52,9 +42,12 @@ final class Recorder private (store: RecordingStore,
       "yyyy-MM-dd HH-mm"
     ).withZone(Zones.of(tz)).format(at)
 
-  /** 録画を始める（会議に主催者として入っている人だけ. 1つの会議室で同時に1つ）. */
+  /**
+   * 録画を始める（会議に主催者として入っている人だけ. 1つの会議室で同時に1つ. 1人も同時に1つ）.
+   * 確かめてから登録するまでを1つずつ行う（同時に呼んでも2つ始まらないように）.
+   */
   def start(u: User, room: Room, mime: String, share: Boolean): IO[Either[AppError, Recording]] =
-    (hub.live(room.id), links.token(u.id)).tupled.flatMap {
+    starting.lock.surround((hub.live(room.id), links.token(u.id)).tupled.flatMap {
       case (_, None) => IO.pure(Left(AppError(ErrorCode.SkawauNotLinked)))
       case (None, _) => IO.pure(Left(AppError(ErrorCode.MeetingNotOpen)))
       case (Some(l), _) if !l.peers.exists(p => p.userId.contains(u.id) && p.host) =>
@@ -64,11 +57,37 @@ final class Recorder private (store: RecordingStore,
       // 中身の種類は skawau に置くときの Content-Type になる. 動画（WebM・MP4）だけを受け付ける
       case _ if !Mimes.contains(baseMime(mime)) => IO.pure(Left(AppError(ErrorCode.RecordingFormatUnsupported)))
       case (Some(l), _) =>
-        active.get.map(_.values.exists(_.rec.userId == u.id)).ifM(
-          IO.pure(Left(AppError(ErrorCode.RecordingInOtherRoom))),
-          begin(u, room, l, mime, share)
-        )
-    }
+        active.get.map(_.values.exists(_.rec.userId == u.id)).flatMap {
+          case true => IO.pure(Left(AppError(ErrorCode.RecordingInOtherRoom)))
+          case false =>
+            freeSpace.flatMap(free =>
+              if free < client.cfg.maxBytes then IO.pure(Left(AppError(ErrorCode.RecordingDiskFull)))
+              else begin(u, room, l, mime, share)
+            )
+        }
+    })
+
+  /** 一時ファイルの置き場所の空き（バイト）. */
+  private def freeSpace: IO[Long] =
+    Files[IO].createDirectories(Path(client.cfg.dir)) *>
+      IO.blocking(java.nio.file.Files.getFileStore(java.nio.file.Paths.get(client.cfg.dir)).getUsableSpace)
+
+  /** 保存できなかった録画の一時ファイルのうち、keep より古いものを消す（ディスクを埋めないように）. 消した数. */
+  def cleanup(keep: FiniteDuration): IO[Int] =
+    for {
+      now <- IO.realTimeInstant
+      live <- active.get.map(_.keySet.map(id => s"$id.part"))
+      dir = Path(client.cfg.dir)
+      old <- Files[IO].exists(dir).flatMap {
+        case false => IO.pure(Nil)
+        case true =>
+          Files[IO].list(dir).filter(p => p.fileName.toString.endsWith(".part") && !live(p.fileName.toString))
+            .evalFilter(p =>
+              Files[IO].getLastModifiedTime(p).map(t => t.toMillis + keep.toMillis < now.toEpochMilli)
+            ).compile.toList
+      }
+      _ <- old.traverse_(Files[IO].deleteIfExists)
+    } yield old.size
 
   private def begin(u: User,
                     room: Room,
@@ -207,11 +226,11 @@ final class Recorder private (store: RecordingStore,
               Webm.withDuration(head, ms.toDouble)
             ).getOrElse(head)
             body = Stream.chunk(Chunk.array(fixed)) ++ Files[IO].readRange(path, 256 * 1024, head.length, size)
-            month = DateTimeFormatter.ofPattern("yyyy-MM").withZone(ZoneId.of("Asia/Tokyo")).format(r.startedAt)
+            folder <- files.monthFolder(Folder, r.userId, r.startedAt)
             fileId <- files.put(
               token,
               r.userId,
-              s"$Folder/$month",
+              folder,
               fileName(r.title) + ext(r.mime),
               body,
               fixed.length + size - head.length,
@@ -226,7 +245,10 @@ final class Recorder private (store: RecordingStore,
         val result = go.value.flatMap {
           case Right(_) => IO.pure(true)
           case Left(m) => store.failed(id, m).as(false)
-        }.handleErrorWith(e => store.failed(id, s"保存できませんでした: ${e.getMessage}").as(false))
+        }.handleErrorWith(e =>
+          sbirds.observe.Log.report(ErrorCode.LinkBadGateway, s"recording=$id: $e", e) *>
+            store.failed(id, "保存できませんでした").as(false)
+        )
         result.flatMap(ok =>
           sbirds.observe.Metrics.count("skaka.recordings.saved", "result" -> (if ok then "ok" else "failed")) *>
             notices.recording(r, ok)
@@ -244,6 +266,9 @@ object Recorder {
 
   /** 1つの断片の上限（画面は数秒ごとに送る. 数 MB まで）. */
   val MaxChunk: Int = 32 * 1024 * 1024
+
+  /** 保存できなかった録画の一時ファイルを残しておく期間（その間は「もう一度保存」できる）. */
+  val KeepFailed: FiniteDuration = 7.days
 
   /** これより長く断片が届かなければ、録り終えたものとして保存する（画面は4秒ごとに送る）. */
   val Silent: FiniteDuration = 90.seconds
@@ -271,11 +296,13 @@ object Recorder {
     for {
       sup <- Supervisor[IO](await = false)
       active <- Resource.eval(Ref.of[IO, Map[UUID, Active]](Map.empty))
-      rec = new Recorder(store, links, files, hub, sup, active, notices)
+      starting <- Resource.eval(Mutex[IO])
+      rec = new Recorder(store, links, files, hub, sup, active, starting, notices)
       n <- Resource.eval(rec.recover)
       _ <- Resource.eval(
         IO.whenA(n > 0)(sbirds.observe.Log.println(s"[skaka] saving $n recording(s) left by the previous run"))
       )
       _ <- Periodic.run(15.seconds, 15.seconds, ErrorCode.RecordingSweepFailed)(rec.sweep(Silent)).background
+      _ <- Periodic.run(1.minute, 1.hour, ErrorCode.RecordingCleanupFailed)(rec.cleanup(KeepFailed).void).background
     } yield rec
 }

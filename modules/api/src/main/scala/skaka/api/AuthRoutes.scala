@@ -25,7 +25,6 @@ final class AuthRoutes(d: ApiRoutes.Deps) extends RouteSupport {
   val routes: HttpRoutes[IO] = HttpRoutes.of[IO] {
     case req @ GET -> Root / "auth" / "login" => getAuthLogin(req)
     case req @ GET -> Root / "auth" / "callback" => getAuthCallback(req)
-    case req @ POST -> Root / "auth" / ("logout" | "dev-login") if !fromScreen(req) => rejectFromOtherSite(req)
     case req @ POST -> Root / "auth" / "logout" => postAuthLogout(req)
     case req @ POST -> Root / "auth" / "dev-login" if cfg.devLogin && oidc.isEmpty => postAuthDevLogin(req)
     case GET -> Root / "api" / "client-config" => getClientConfig()
@@ -90,20 +89,21 @@ final class AuthRoutes(d: ApiRoutes.Deps) extends RouteSupport {
     }
   }
 
-  private def rejectFromOtherSite(req: Request[IO]): IO[Response[IO]] =
-    err(ErrorCode.ScreenOnly)
+  /** 画面からの要求だけ（ほかのサイトからログアウト・ログインさせない）. */
+  private def screenOnly(req: Request[IO])(f: => IO[Response[IO]]): IO[Response[IO]] =
+    if fromScreen(req) then f else err(ErrorCode.ScreenOnly)
 
   private def postAuthLogout(req: Request[IO]): IO[Response[IO]] =
-    sessions.revoke(req).flatMap {
+    screenOnly(req)(sessions.revoke(req).flatMap {
       (idToken, c) =>
         OidcLoginFlow.logoutRedirect(oidc, idToken, cfg.publicUrl + "/", fallback = "/login?loggedOut=1").flatMap {
           to =>
             Ok(Json.obj("redirect" -> to.asJson)).map(_.addCookie(c))
         }
-    }
+    })
 
   private def postAuthDevLogin(req: Request[IO]): IO[Response[IO]] =
-    body[Json](req) { j =>
+    screenOnly(req)(body[Json](req) { j =>
       val c = j.hcursor
       val name = c.get[String]("name").getOrElse("").trim
       if name.isEmpty then err(ErrorCode.NameRequired)
@@ -120,7 +120,7 @@ final class AuthRoutes(d: ApiRoutes.Deps) extends RouteSupport {
             Json.obj("redirect" -> SafePath.orElse(c.get[String]("returnTo").toOption).asJson)
           ).map(_.addCookie(ck))
         } yield r
-    }
+    })
 
   private def getClientConfig(): IO[Response[IO]] =
     Ok(ClientConfigDto(
@@ -143,7 +143,7 @@ final class AuthRoutes(d: ApiRoutes.Deps) extends RouteSupport {
         if tz.exists(z => scala.util.Try(java.time.ZoneId.of(z)).isFailure) then
           err(ErrorCode.TimezoneInvalid)
         else if r.name.exists(_.trim.length > 100) then err(ErrorCode.NameTooLong)
-        else users.updateMe(u.id, r.name, tz) *> me(u)
+        else users.updateMe(u.id, r.name.map(Check.oneLine), tz) *> me(u)
       }
     )
 
@@ -179,8 +179,10 @@ final class AuthRoutes(d: ApiRoutes.Deps) extends RouteSupport {
   private def getUsers(req: Request[IO]): IO[Response[IO]] =
     authed(req) { _ =>
       val q = param(req, "q").getOrElse("")
-      // IdP にいて、まだ skaka にログインしたことのない人も候補に出す（先に登録して、ほかの利用者と同じに扱う）
-      idp.preload(q)(u => users.preRegister(u.sub, u.name, u.email)) *> users.search(q, 20).flatMap(Ok(_))
+      // IdP にいて、まだ skaka にログインしたことのない人も候補に出す（先に登録して、ほかの利用者と同じに扱う）.
+      // 1 文字では IdP に問い合わせない（候補が多すぎ、入力のたびに IdP を呼ぶことになるため）
+      IO.whenA(q.trim.length >= 2)(idp.preload(q.trim)(u => users.preRegister(u.sub, u.name, u.email))) *>
+        users.search(q, 20).flatMap(Ok(_))
     }
 
   private def getTokens(req: Request[IO]): IO[Response[IO]] =

@@ -4,8 +4,10 @@ export DATABASE_URL=jdbc:postgresql://localhost:54350/skaka DATABASE_USER=skaka 
 export PUBLIC_URL=${PUBLIC_URL:-http://localhost:5177} HTTP_PORT=8096
 # skuaka の API トークンを暗号化する鍵（開発用の固定値）と、連携する skuaka（開発中の skuaka の画面 :5175 から API にも届く）
 export SECRET_KEY=${SECRET_KEY:-skaka-dev-secret-key-0123456789} SKUAKA_URL=${SKUAKA_URL:-http://localhost:5175}
-# 録画の保存先の skawau（開発中の skawau の画面 :5176. skawau の scripts/dev-env.sh の OAUTH_CLIENTS に skaka を登録してある）
-export SKAWAU_URL=${SKAWAU_URL:-http://localhost:5176} SKAWAU_CLIENT_ID=skaka SKAWAU_CLIENT_SECRET=skaka-dev-secret-0123456789
+# 録画の保存先の skawau（開発中の skawau の画面 :8092. skawau の scripts/dev-env.sh の OAUTH_CLIENTS に skaka を登録してある）
+export SKAWAU_URL=${SKAWAU_URL:-http://localhost:8092} SKAWAU_CLIENT_ID=skaka SKAWAU_CLIENT_SECRET=skaka-dev-secret-0123456789
+# 録画中の一時ファイルの置き場所（開発用. 本番では必須）
+export RECORDING_DIR=${RECORDING_DIR:-${TMPDIR:-/tmp}/skaka-recordings}
 # skuaka が skaka に会議室を作る（予定に Web 会議を付ける）ための OAuth のクライアント（docs/skuaka-integration.md）
 export OAUTH_CLIENTS='[{"id":"skuaka","secret":"skuaka-dev-secret-0123456789","redirectUri":"http://localhost:5175/api/integrations/skaka/callback","name":"skuaka","scopes":["read","write"]}]'
 # 認証: OIDC=dev なら開発用の IdP（scripts/dev-idp.sh、:9096）で OIDC のログインを試す。それ以外は名前だけの開発用ログイン

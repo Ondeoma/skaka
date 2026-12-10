@@ -10,6 +10,17 @@ import org.http4s.headers.{`Content-Length`, `Content-Type`, Authorization}
 
 import java.util.UUID
 
+/**
+ * skawau（ファイル共有）の設定. url は画面から開く URL（許可の画面・録画のリンク）、internalUrl はこのサーバーから呼ぶ URL.
+ * dir は録画中の一時ファイルを置くところ、maxBytes は1つの録画の上限.
+ */
+final case class SkawauConfig(url: String,
+                              internalUrl: String,
+                              clientId: String,
+                              clientSecret: String,
+                              dir: String,
+                              maxBytes: Long)
+
 /** skawau の API. 失敗は (HTTP のステータス, 文言). */
 final class SkawauClient(val cfg: SkawauConfig, http: Client[IO], upload: Client[IO]) {
 

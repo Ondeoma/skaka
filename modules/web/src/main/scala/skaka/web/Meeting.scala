@@ -386,7 +386,6 @@ object Meeting {
     Api.join(roomCode, guestName).onComplete {
       case Failure(e) => phase := "closed"; reason := e.getMessage
       case Success(j) =>
-        ice = j.iceServers.map(s => js.JSON.parse(s.asJson.dropNullValues.noSpaces).asInstanceOf[js.Any]).toJSArray
         speechKey = j.key
         connect(j.ticket)
     }
@@ -484,7 +483,9 @@ object Meeting {
   private def name(id: String): String = if (id == selfId) "あなた" else peers.v.find(_.id == id).map(_.name).getOrElse("")
 
   private def onServer(m: ServerMsg): Unit = m match {
-    case ServerMsg.Welcome(me, ps, history, lk, started, recording, transcribing) =>
+    case ServerMsg.Welcome(me, ps, history, lk, started, recording, transcribing, iceServers) =>
+      // ICE サーバー（TURN の認証情報を含む）は、入室が決まってから届く
+      ice = iceServers.map(s => js.JSON.parse(s.asJson.dropNullValues.noSpaces).asInstanceOf[js.Any]).toJSArray
       self := Some(me)
       Recorder.notice := recording
       Transcriber.set(transcribing)
@@ -561,7 +562,7 @@ object Meeting {
       if (info.isEmpty && Transcriber.notice.v.isDefined) Toasts.show("文字起こしが終わりました")
       Transcriber.set(info)
     case ServerMsg.Caption(line) => Transcriber.caption(line)
-    case ServerMsg.Error(msg) => Toasts.show(msg, error = true)
+    case ServerMsg.Error(msg, _) => Toasts.show(msg, error = true)
     case ServerMsg.Pong() => ()
   }
 

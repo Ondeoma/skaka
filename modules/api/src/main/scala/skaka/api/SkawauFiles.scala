@@ -2,7 +2,6 @@ package skaka.api
 
 import cats.data.EitherT
 import cats.effect.*
-import cats.syntax.all.*
 import fs2.Stream
 import io.circe.Json
 import io.circe.syntax.*
@@ -10,25 +9,34 @@ import org.http4s.*
 import skaka.auth.SecretBox
 import skaka.db.*
 
+import java.time.{Instant, ZoneId}
+import java.time.format.DateTimeFormatter
 import java.util.UUID
 
 /**
  * skawau にファイルを置く（録画・議事録で共通）: 利用者の skawau のトークン、自分のルートの下のフォルダへのアップロード、中身の書き換え、
- * 会議に参加したメンバーとの共有. 失敗は利用者に見せる文言.
+ * 会議に参加したメンバーとの共有. 失敗は利用者に見せる文言. zone は利用者のタイムゾーン（月ごとのフォルダの名前に使う）.
  */
 final class SkawauFiles(val client: SkawauClient,
                         links: SkawauStore,
                         box: SecretBox,
-                        emails: (UUID, UUID) => IO[List[String]]) {
+                        emails: (UUID, UUID) => IO[List[String]],
+                        zone: UUID => IO[ZoneId] = _ => IO.pure(Zones.Default)) {
 
   type Res[A] = EitherT[IO, String, A]
 
+  /** skawau の呼び出しの失敗を、利用者に見せる文言にする（401 なら連携を消す）. */
+  private def failure(userId: UUID)(e: (Int, String)): IO[String] = e match {
+    case (401, _) => links.deleteToken(userId).as("skawau との連携が切れています。設定の画面で連携し直してから、もう一度保存してください")
+    case (_, m) => IO.pure(s"skawau: $m")
+  }
+
   private def sk(userId: UUID)(r: IO[Either[(Int, String), Json]]): Res[Json] =
-    EitherT(r.flatMap {
-      case Left((401, _)) => links.deleteToken(userId).as(Left("skawau との連携が切れています。設定の画面で連携し直してから、もう一度保存してください"))
-      case Left((_, m)) => IO.pure(Left(s"skawau: $m"))
-      case Right(j) => IO.pure(Right(j))
-    })
+    EitherT(r).leftSemiflatMap(failure(userId))
+
+  /** base の下の、月ごとのフォルダ（利用者のタイムゾーンで yyyy-MM）. */
+  def monthFolder(base: String, userId: UUID, at: Instant): Res[String] =
+    EitherT.liftF(zone(userId).map(z => s"$base/${DateTimeFormatter.ofPattern("yyyy-MM").withZone(z).format(at)}"))
 
   /** 利用者の skawau のトークン. */
   def token(userId: UUID): Res[String] =
@@ -54,10 +62,7 @@ final class SkawauFiles(val client: SkawauClient,
   def write(token: String, userId: UUID, fileId: UUID, data: Array[Byte], mime: String): Res[Option[UUID]] =
     EitherT(client.write(token, fileId, data, mime)).map(_ => Some(fileId)).recoverWith {
       case (404, _) => EitherT.rightT(None)
-    }.leftSemiflatMap {
-      case (401, _) => links.deleteToken(userId).as("skawau との連携が切れています。設定の画面で連携し直してから、もう一度保存してください")
-      case (_, m) => IO.pure(s"skawau: $m")
-    }
+    }.leftSemiflatMap(failure(userId))
 
   def url(fileId: UUID): String = s"${client.cfg.url}/view/$fileId"
 
@@ -69,18 +74,17 @@ final class SkawauFiles(val client: SkawauClient,
         client.call(token, Method.POST, "/api/users/lookup", Some(Json.obj("emails" -> es.take(100).asJson))).flatMap {
           case Left(_) => IO.pure(0)
           case Right(j) =>
-            j.hcursor.downField(
-              "users"
-            ).as[List[Json]].getOrElse(Nil).flatMap(_.hcursor.get[UUID]("id").toOption).distinct
-              .traverse(uid =>
-                client.call(
-                  token,
-                  Method.POST,
-                  s"/api/files/$fileId/shares",
-                  Some(Json.obj("kind" -> "user".asJson, "userId" -> uid.asJson, "permission" -> "view".asJson))
-                ).map(_.isRight)
-              )
-              .map(_.count(identity))
+            val uids = j.hcursor.downField("users").as[List[Json]].getOrElse(Nil)
+              .flatMap(_.hcursor.get[UUID]("id").toOption).distinct
+            // 4 人ずつ並べて共有する
+            IO.parTraverseN(4)(uids)(uid =>
+              client.call(
+                token,
+                Method.POST,
+                s"/api/files/$fileId/shares",
+                Some(Json.obj("kind" -> "user".asJson, "userId" -> uid.asJson, "permission" -> "view".asJson))
+              ).map(_.isRight)
+            ).map(_.count(identity))
         }
     }
 }

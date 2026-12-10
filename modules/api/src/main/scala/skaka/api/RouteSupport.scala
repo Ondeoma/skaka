@@ -49,9 +49,13 @@ trait RouteSupport extends RouteHelpers {
   protected def optional(req: Request[IO])(f: Option[User] => IO[Response[IO]]): IO[Response[IO]] =
     sessions.fromRequest(req).flatMap {
       case None if sessions.bearer(req).isDefined => principal(req)(p => f(Some(p.user)))
-      case Some(p) => as(p.user)(f(Some(p.user)))
+      case Some(p) => scoped(req, p)(as(p.user)(f(Some(p.user))))
       case None => f(None)
     }
+
+  /** OAuth で発行したトークンは、OAuthPaths の API だけ. */
+  private def scoped(req: Request[IO], p: Principal)(f: => IO[Response[IO]]): IO[Response[IO]] =
+    if p.oauthClient.isEmpty || OAuthPaths.allowed(req) then f else err(ErrorCode.OAuthTokenNotAllowed)
 
   /** 画面からの更新の要求か（CSRF の確認. ログインしていない人の要求にも使う）. */
   protected def fromScreen(req: Request[IO]): Boolean = Csrf.fromOwnScreen(req, csrf)
@@ -62,7 +66,7 @@ trait RouteSupport extends RouteHelpers {
       err(ErrorCode.CrossSiteRequest)
     else
       sessions.fromRequest(req).flatMap {
-        case Some(p) => as(p.user)(f(p))
+        case Some(p) => scoped(req, p)(as(p.user)(f(p)))
         case None if bearer =>
           err(ErrorCode.ApiTokenInvalid).map(_.putHeaders(`WWW-Authenticate`(Challenge("Bearer", "skaka"))))
         case None => err(ErrorCode.NotLoggedIn)

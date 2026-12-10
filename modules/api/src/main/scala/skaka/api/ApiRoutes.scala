@@ -30,11 +30,12 @@ object ApiRoutes {
   /** REST API と MCP（WebSocket は SignalRoutes）. */
   def apply(d: Deps): HttpRoutes[IO] = {
     val rooms = new RoomRoutes(d)
-    val rest = new AuthRoutes(d).routes <+> rooms.routes <+> new SkuakaRoutes(d, rooms).routes <+>
-      new SkawauRoutes(d).routes <+>
+    val rest = new AuthRoutes(d).routes <+> rooms.routes <+> new MeetingRoutes(d, rooms).routes <+>
+      new SkuakaRoutes(d, rooms).routes <+>
+      new SkawauRoutes(d).routes <+> new RecordingRoutes(d).routes <+>
       new OAuthRoutes(d.oauth, d.cfg.oauthClients, d.sessions, d.cfg).routes <+>
       d.minutes.fold(HttpRoutes.empty[IO])(new MinutesRoutes(_, d.sessions).routes) <+>
-      d.stt.fold(HttpRoutes.empty[IO])(new SpeechRoutes(d.hub, _).routes)
+      d.stt.fold(HttpRoutes.empty[IO])(new SpeechRoutes(d.hub, _, d.sessions).routes)
     rest <+> new McpRoutes(rest, d.sessions, d.cfg.publicUrl, d.cfg.version).routes
   }
 }

@@ -25,3 +25,6 @@ final class LinkStore(xa: Transactor[IO], table: String = "skuaka_link") extends
 
   def delete(userId: UUID): IO[Unit] = tx((fr"delete from" ++ t ++ fr"where user_id = $userId").update.run.void)
 }
+
+/** 兄弟のサービス（skuaka・skakapo）の API トークンでの連携: 暗号化したトークン、先頭（表示用）、そのサービスでの名前、書き込めるか. */
+final case class TokenLink(tokenEnc: Array[Byte], prefix: String, account: String, canWrite: Boolean)

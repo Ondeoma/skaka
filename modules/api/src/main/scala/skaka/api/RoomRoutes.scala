@@ -8,13 +8,12 @@ import org.http4s.circe.CirceEntityCodec.*
 import skaka.db.*
 import skaka.shared.*
 
-import java.time.Instant
 import java.util.UUID
 
-/** 会議室（作成・変更・削除・入る）と会議の履歴. */
+/** 会議室（作成・変更・削除・入る）. 会議の履歴は MeetingRoutes. */
 final class RoomRoutes(d: ApiRoutes.Deps) extends RouteSupport {
 
-  import d.{rooms, meetings, hub, cfg}
+  import d.{rooms, hub, cfg}
   val sessions: SessionAuth = d.sessions
 
   val routes: HttpRoutes[IO] = HttpRoutes.of[IO] {
@@ -26,12 +25,11 @@ final class RoomRoutes(d: ApiRoutes.Deps) extends RouteSupport {
     case req @ PUT -> Root / "api" / "rooms" / code => putRoom(req, code)
     case req @ DELETE -> Root / "api" / "rooms" / code => deleteRoom(req, code)
     case req @ PUT -> Root / "api" / "rooms" / code / "event" => putRoomEvent(req, code)
+    case req @ POST -> Root / "api" / "rooms" / code / "code" => postRoomCode(req, code)
     case req @ DELETE -> Root / "api" / "rooms" / code / "recent" => deleteRoomRecent(req, code)
     case req @ GET -> Root / "api" / "rooms" / code / "live" => getRoomLive(req, code)
     case req @ GET -> Root / "api" / "rooms" / code / "entry" => getRoomEntry(req, code)
     case req @ POST -> Root / "api" / "rooms" / code / "join" => postRoomJoin(req, code)
-    case req @ GET -> Root / "api" / "meetings" => getMeetings(req)
-    case req @ GET -> Root / "api" / "meetings" / UuidVar(id) => getMeeting(req, id)
   }
 
   private def getRooms(req: Request[IO]): IO[Response[IO]] =
@@ -88,14 +86,28 @@ final class RoomRoutes(d: ApiRoutes.Deps) extends RouteSupport {
       )
     )
 
+  /** 会議室のコード（URL）を作り直す（持ち主だけ）. 会議中の人はそのまま. */
+  private def postRoomCode(req: Request[IO], code: String): IO[Response[IO]] =
+    authed(req)(u =>
+      owned(u, code)((r, o) =>
+        rooms.regenerateCode(r.id).flatMap(c => dto(u.id, r.copy(code = c), o)).flatMap(Ok(_))
+      )
+    )
+
   private def deleteRoomRecent(req: Request[IO], code: String): IO[Response[IO]] =
     authed(req)(u =>
       withRoom(code)((r, _) => rooms.forget(u.id, r.id) *> NoContent())
     )
 
+  /** 待機室を使う会議室では、入っている人の一覧は持ち主と入っている人だけに見せる（ほかの人には人数だけ）. */
   private def getRoomLive(req: Request[IO], code: String): IO[Response[IO]] =
-    authed(req)(_ =>
-      withRoom(code)((r, _) => liveDto(r).flatMap(Ok(_)))
+    authed(req)(u =>
+      withRoom(code)((r, _) =>
+        liveDto(r).flatMap(l =>
+          Ok(if r.lobby && r.ownerId != u.id && !l.peers.exists(_.userId.contains(u.id)) then l.copy(peers = Nil)
+          else l)
+        )
+      )
     )
 
   private def getRoomEntry(req: Request[IO], code: String): IO[Response[IO]] =
@@ -132,35 +144,17 @@ final class RoomRoutes(d: ApiRoutes.Deps) extends RouteSupport {
             else
               valid(if guest then Check.name(j.name.getOrElse(""), "名前", 50).map(Some(_)) else Right(None)) {
                 name =>
+                  // ICE サーバー（TURN の認証情報）は、入室が決まってから ServerMsg.Welcome で渡す（待機室の人には渡さない）
                   for {
                     now <- IO.realTimeInstant
                     _ <- me.traverse_(u => rooms.visited(u.id, r.id))
                     tk <- hub.issue(Ticket(r, me, name, now.plusSeconds(Hub.TicketTtl.toSeconds)))
-                    res <- Ok(JoinDto(tk._1, cfg.ice.forPeer(me.fold("guest")(_.id.toString), now), tk._2))
+                    res <- Ok(JoinDto(tk._1, tk._2))
                   } yield res
               }
           }
         )
       )
-
-  private def getMeetings(req: Request[IO]): IO[Response[IO]] =
-    authed(req) { u =>
-      val limit = limitParam(req)
-      param(req, "room") match {
-        case Some(c) => withRoom(c)((r, _) =>
-            meetings.list(u.id, Some(r.id), param(req, "before").flatMap(instant), limit).flatMap(Ok(_))
-          )
-        case None => meetings.list(u.id, None, param(req, "before").flatMap(instant), limit).flatMap(Ok(_))
-      }
-    }
-
-  private def getMeeting(req: Request[IO], id: UUID): IO[Response[IO]] =
-    authed(req)(u =>
-      meetings.detail(u.id, id).flatMap(_.fold(err(ErrorCode.MeetingNotFound))(m =>
-        (d.recordings.forMeeting(u.id, id), d.minutes.fold(IO.pure(List.empty[MinutesDto]))(_.forMeeting(u.id, id)))
-          .flatMapN((rs, ms) => Ok(m.copy(recordings = rs, minutes = ms)))
-      ))
-    )
 
   /** 会議室の表示（入っている人数を付ける）. */
   def dtos(me: UUID, rs: List[(Room, UserBrief)]): IO[List[RoomDto]] =
@@ -179,16 +173,14 @@ final class RoomRoutes(d: ApiRoutes.Deps) extends RouteSupport {
     (
       Check.name(e.title, "予定のタイトル", 200),
       Either.cond(
-        Seq(e.start, e.end).forall(s =>
-          scala.util.Try(Instant.parse(s)).isSuccess || s.matches("""\d{4}-\d{2}-\d{2}""")
-        ),
+        Seq(e.start, e.end).forall(s => Dates.instant(s).isDefined || Dates.date(s).isDefined),
         (),
         "予定の日時は ISO 8601 で指定してください"
       )
     ).mapN((t, _) => e.copy(title = t))
 
   /** コードの会議室（なければ 404）. */
-  private def withRoom(code: String)(f: (Room, UserBrief) => IO[Response[IO]]): IO[Response[IO]] =
+  def withRoom(code: String)(f: (Room, UserBrief) => IO[Response[IO]]): IO[Response[IO]] =
     RoomCode.parse(code).fold(IO.pure(None))(rooms.byCode).flatMap {
       case Some((r, o)) => f(r, o)
       case None => err(ErrorCode.RoomNotFoundByCode)
@@ -207,7 +199,5 @@ final class RoomRoutes(d: ApiRoutes.Deps) extends RouteSupport {
         l.flatMap(_.startedAt).map(_.toString)
       )
     )
-
-  private def instant(s: String): Option[Instant] = scala.util.Try(Instant.parse(s)).toOption
 
 }

@@ -16,9 +16,9 @@ def id: Option[UUID] = scala.util.Try(UUID.fromString(dom.window.location.pathna
 def mounted(s: State): Unit = {
   pageTitle("会議の記録")
   if (id.isEmpty) s.error := "会議が見つかりません" else load(s)
-  // 録画中・保存中のもの、作っている議事録があれば、終わるまで読み直す
+  // 録画中・保存中のもの、作っている議事録があれば、終わるまで録画・議事録だけを読み直す
   useInterval(4000)(if (recs(s).v.exists(r => r.status == RecordingStatus.Recording || r.status == RecordingStatus.Saving) ||
-    mins(s).v.exists(_.status == MinutesStatus.Running)) load(s))
+    mins(s).v.exists(_.status == MinutesStatus.Running)) refresh(s))
   ()
 }
 
@@ -27,13 +27,17 @@ def load(s: State): Unit = id.foreach(i => Api.meeting(i).onComplete {
   case scala.util.Failure(e) => s.error := e.getMessage
 }(scala.scalajs.concurrent.JSExecutionContext.Implicits.queue))
 
+/** 録画・議事録だけを読み直す（チャット・文字起こしは読まない）. */
+def refresh(s: State): Unit = id.foreach(i => Api.meetingOutputs(i).foreach { o =>
+  s.detail := s.detail.v.map(_.copy(recordings = o.recordings, minutes = o.minutes))
+}(scala.scalajs.concurrent.JSExecutionContext.Implicits.queue))
+
 def recs(s: State) = s.detail.mapC(_.toList.flatMap(_.recordings))
 def retry(s: State, r: RecordingDto): Unit = Toasts.report(Api.retryRecording(r.id)) { _ => Toasts.show("もう一度保存しています"); load(s) }
 def remove(s: State, r: RecordingDto): Unit =
   Dialog.confirm(s"録画「${r.title}」を一覧から消しますか？" + (if (r.fileUrl.isDefined) s"（${AppNames.nameOf("skawau")} に保存したファイルは残ります. 消すときは ${AppNames.nameOf("skawau")} で消してください）" else ""), "消す") {
     Toasts.report(Api.deleteRecording(r.id))(_ => load(s))
   }
-def size(r: RecordingDto): String = if (r.bytes >= 1048576) f"${r.bytes / 1048576.0}%.1f MB" else s"${r.bytes / 1024} KB"
 def recSpan(r: RecordingDto): String =
   s"${Time.time(r.startedAt)}〜${r.endedAt.fold("")(Time.time)}" + r.endedAt.fold("")(e => s"（${Time.elapsed(Time.epoch(e) - Time.epoch(r.startedAt))}）")
 def fileUrl(r: RecordingDto): String = r.fileUrl.getOrElse("")
@@ -112,7 +116,7 @@ def minutesFile(s: State): String = s"minutes-${day(s)}.md"
         <div v-for="r in recs(s)" :key="r.id" class="r">
           <div class="grow">
             <div><b>🎬 {{ r.title }}</b> <span :class="stClass(r)">{{ RecordingStatus.label(r.status) }}</span></div>
-            <div class="muted small">{{ r.by }}・{{ recSpan(r) }}・{{ size(r) }}{{ sharedText(r) }}</div>
+            <div class="muted small">{{ r.by }}・{{ recSpan(r) }}・{{ r.sizeText }}{{ sharedText(r) }}</div>
             <div v-if="r.error.isDefined" class="error small">{{ r.error.getOrElse("") }}</div>
           </div>
           <a v-if="r.fileUrl.isDefined" class="btn primary" :href="fileUrl(r)" target="_blank" rel="noopener">{{ AppNames.of("skawau") }} で開く</a>

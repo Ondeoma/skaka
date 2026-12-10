@@ -135,7 +135,23 @@ final class RoomStore(xa: Transactor[IO], users: UserStore) extends TxStore(xa) 
       ).flatMap {
         case Some(row) => IO.pure(room(row))
         case None if n < 5 => attempt(n + 1)
-        case None => IO.raiseError(new IllegalStateException("会議室のコードを作れませんでした"))
+        case None => IO.raiseError(sbirds.shared.AppError(skaka.core.ErrorCode.RoomCodeUnavailable))
+      }
+    }
+    attempt(1)
+  }
+
+  /** 会議室のコード（URL）を作り直す（URL が漏れたとき. 前のコードでは入れなくなる）. 新しいコード. */
+  def regenerateCode(id: UUID): IO[String] = {
+    def attempt(n: Int): IO[String] = {
+      val code = Codes.room()
+      tx(
+        sql"""update room set code = $code where id = $id
+              and not exists (select 1 from room where code = $code)""".update.run
+      ).flatMap {
+        case 1 => IO.pure(code)
+        case _ if n < 5 => attempt(n + 1)
+        case _ => IO.raiseError(sbirds.shared.AppError(skaka.core.ErrorCode.RoomCodeUnavailable))
       }
     }
     attempt(1)

@@ -53,7 +53,7 @@ class CoreSpec extends munit.FunSuite {
     val line = TranscriptLine("t1", "b", "B", Some(other), "こんにちは", now.toString)
     assertEquals(Conference.caption(l0, line, now)._2, Nil)
     val (l1, fx1) = Conference.handle(l0, "b", ClientMsg.Transcribe(true), now, f)
-    assertEquals((l1.transcribing, sent(fx1, "b")), (None, List(ServerMsg.Error("主催者だけができる操作です"))))
+    assertEquals((l1.transcribing, sent(fx1, "b")), (None, List(Conference.error(ErrorCode.HostOnlyAction))))
     val (l2, fx2) = Conference.handle(l0, "a", ClientMsg.Transcribe(true), now, f)
     assertEquals(sent(fx2, "b"), List(ServerMsg.Transcribing(Some(TranscribeNotice("A", now.toString)))))
     val (_, fx3) = Conference.caption(l2, line, now)
@@ -160,6 +160,55 @@ class CoreSpec extends munit.FunSuite {
     val (l3, fx3) = Conference.leave(l2, "a", now)
     assert(l3.isEmpty && l3.chat.isEmpty && l3.meetingId.isEmpty)
     assertEquals(fx3.collect { case e: Effect.EndMeeting => e.id }, l.meetingId.toList)
+  }
+
+  test("定員は入っている人だけで数える. 待機室には別の上限. 主催者は満員でも入れる") {
+    val members = (1 to Conference.MaxPeers).map(i => peer(s"m$i", Some(UUID.randomUUID())))
+    val (full, _) = withPeers()(members*)
+    assertEquals(full.peers.size, Conference.MaxPeers)
+    // メンバーは満員で断る
+    val (_, fx1) = Conference.arrive(full, peer("x", Some(UUID.randomUUID())), now, fresh)
+    assert(fx1.contains(Effect.Disconnect("x")))
+    // 主催者（持ち主）は入れる
+    val (l2, _) = Conference.arrive(full, peer("o", Some(owner)), now, fresh)
+    assert(l2.peer("o").isDefined)
+    // ゲストが待機室を埋めても、メンバー・主催者は入れる（待機室は MaxWaiting まで）
+    val (l3, _) = withPeers()(peer("o", Some(owner)))
+    val guests = (1 to Conference.MaxWaiting + 5).map(i => peer(s"g$i", None, guest = true))
+    val (l4, fxs) = guests.foldLeft((l3, List.empty[Effect])) { case ((l, fx), g) =>
+      val (l2, fx2) = Conference.arrive(l, g, now, fresh); (l2, fx ++ fx2)
+    }
+    assertEquals(l4.waiting.size, Conference.MaxWaiting)
+    assert(fxs.contains(Effect.Disconnect(s"g${Conference.MaxWaiting + 1}")))
+    val (l5, _) = Conference.arrive(l4, peer("m", Some(other)), now, fresh)
+    assert(l5.peer("m").isDefined)
+    // 待機室の人をまとめて断る
+    val (l6, fx6) = Conference.handle(l5, "o", ClientMsg.DenyAll(), now, fresh)
+    assertEquals(l6.waiting, Vector.empty)
+    assertEquals(fx6.count(_.isInstanceOf[Effect.Disconnect]), Conference.MaxWaiting)
+  }
+
+  test("退出させた人は、その会議の間は入り直しても待機室へ. 会議が終わると消える") {
+    val (l, _) = withPeers()(peer("a", Some(owner)), peer("b", Some(other)))
+    val (l1, _) = Conference.handle(l, "a", ClientMsg.Remove("b"), now, fresh)
+    val (l2, fx2) = Conference.arrive(l1, peer("b2", Some(other)), now, fresh)
+    assertEquals((l2.peers.map(_.id), l2.waiting.map(_.id)), (Vector("a"), Vector("b2")))
+    assertEquals(sent(fx2, "b2"), List(ServerMsg.Waiting(true)))
+    val (l3, _) = Conference.leave(l2, "a", now)
+    assertEquals(l3.removed, Set.empty[UUID])
+  }
+
+  test("中継は自分あて・大きすぎるものを捨てる. 画面共有の id は短く切る") {
+    val (l, _) = withPeers()(peer("a", Some(owner)), peer("b", Some(other)))
+    assertEquals(Conference.handle(l, "a", ClientMsg.Signal("a", Json.obj()), now, fresh)._2, Nil)
+    val big = Json.fromString("x" * (Conference.MaxSignal + 1))
+    assertEquals(Conference.handle(l, "a", ClientMsg.Signal("b", big), now, fresh)._2, Nil)
+    val st = MediaState(audio = true, video = true, screen = Some("s" * 1000))
+    val (l2, fx) = Conference.handle(l, "a", ClientMsg.Media(st), now, fresh)
+    assertEquals(l2.peer("a").flatMap(_.media.screen).map(_.length), Some(Conference.MaxScreenId))
+    assert(sent(fx, "b").forall {
+      case ServerMsg.Media(_, m) => m.screen.forall(_.length == Conference.MaxScreenId); case _ => true
+    })
   }
 
   test("会議室のコードを URL・入力から読む. 予定の場所から skaka の会議室を探す") {

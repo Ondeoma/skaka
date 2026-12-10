@@ -68,12 +68,22 @@ final class MeetingStore(xa: Transactor[IO]) extends TxStore(xa) {
   private def visible(userId: UUID): Fragment =
     fr"(r.owner_id = $userId or exists (select 1 from meeting_participant p where p.meeting_id = m.id and p.user_id = $userId))"
 
-  /** 会議の一覧（新しい順）. room で会議室を絞る. */
-  def list(userId: UUID, room: Option[UUID], before: Option[Instant], limit: Int): IO[List[MeetingDto]] =
-    tx((fr"select" ++ meetingCols ++ fr"from meeting m join room r on r.id = m.room_id where" ++ visible(userId) ++
-      room.fold(Fragment.empty)(id => fr"and m.room_id = $id") ++ before.fold(Fragment.empty)(b =>
-        fr"and m.started_at < $b"
-      ) ++ fr"order by m.started_at desc limit $limit").query[MRow].to[List].map(_.map(meeting)))
+  /**
+   * 会議の一覧（新しい順）. room で会議室を絞る.
+   * 絞らないときは、自分の会議室の会議と参加した会議を索引（meeting_room_idx・meeting_participant_user_idx）で先に集めてから並べる
+   * （会議の全体を新しい順に見ながら確かめると、会議が増えるほど遅くなるため）.
+   */
+  def list(userId: UUID, room: Option[UUID], before: Option[Instant], limit: Int): IO[List[MeetingDto]] = {
+    val scope = room match {
+      case Some(id) => fr"m.room_id = $id and" ++ visible(userId)
+      case None =>
+        fr"""m.id in (select m2.id from meeting m2 join room r2 on r2.id = m2.room_id where r2.owner_id = $userId
+                      union select p.meeting_id from meeting_participant p where p.user_id = $userId)"""
+    }
+    tx((fr"select" ++ meetingCols ++ fr"from meeting m join room r on r.id = m.room_id where" ++ scope ++
+      before.fold(Fragment.empty)(b => fr"and m.started_at < $b") ++ fr"order by m.started_at desc limit $limit")
+      .query[MRow].to[List].map(_.map(meeting)))
+  }
 
   def detail(userId: UUID, id: UUID): IO[Option[MeetingDetailDto]] = tx(
     (fr"select" ++ meetingCols ++ fr"from meeting m join room r on r.id = m.room_id where m.id = $id and" ++
@@ -100,6 +110,3 @@ final class MeetingStore(xa: Transactor[IO]) extends TxStore(xa) {
       }
   )
 }
-
-/** 兄弟のサービス（skuaka・skakapo）の API トークンでの連携: 暗号化したトークン、先頭（表示用）、そのサービスでの名前、書き込めるか. */
-final case class TokenLink(tokenEnc: Array[Byte], prefix: String, account: String, canWrite: Boolean)

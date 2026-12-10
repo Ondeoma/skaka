@@ -94,4 +94,10 @@ final class MinutesStore(xa: Transactor[IO]) extends TxStore(xa) {
   /** 取り込み中のもの（起動したときに続きを見る）. */
   def running: IO[List[Minutes]] =
     tx((fr"select" ++ cols ++ fr"from minutes where status = 'running'").query[Minutes].to[List])
+
+  /** その会議の議事録を作っている途中か. */
+  def runningFor(meetingId: UUID): IO[Boolean] =
+    tx(sql"select exists (select 1 from minutes where meeting_id = $meetingId and status = 'running')".query[
+      Boolean
+    ].unique)
 }

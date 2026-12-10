@@ -19,6 +19,7 @@ def remove(s: State, p: PeerInfo): Unit = {
 }
 def muteAll(): Unit = Dialog.confirm("主催者以外の全員のマイクをオフにしますか？", "オフにする", danger = false)(Meeting.send(ClientMsg.MuteRequest(None)))
 def admitAll(): Unit = Meeting.lobby.v.foreach(p => Meeting.send(ClientMsg.Admit(p.id)))
+def denyAll(): Unit = Dialog.confirm("待機室の全員を拒否しますか？", "拒否する")(Meeting.send(ClientMsg.DenyAll()))
 def count = computed { everyone.v.size }
 </script>
 
@@ -34,6 +35,7 @@ def count = computed { everyone.v.size }
         </template>
       </div>
       <button v-if="Meeting.canAdmit.v && Meeting.lobby.v.size > 1" class="small" @click="admitAll()">全員を許可</button>
+      <button v-if="Meeting.canAdmit.v && Meeting.lobby.v.size > 1" class="small" @click="denyAll()">全員を拒否</button>
       <p v-if="!Meeting.canAdmit.v" class="muted small">主催者が許可します。</p>
     </div>
     <h3>参加者（{{ count }}人）</h3>

@@ -23,14 +23,17 @@ object SignalRoutes {
       case GET -> Root / "ws" / ticket =>
         hub.connect(ticket).flatMap {
           case None => sbirds.http.Errors.respond(ErrorCode.JoinTicketExpired)
-          case Some((peer, q)) =>
+          case Some(c) =>
+            val peer = c.id
             Flood.create.flatMap { flood =>
               // 接続中の数（メトリクス）は、送る側のストリームが続いている間
               val conn = Stream.bracket(sbirds.observe.Metrics.upDown("skaka.ws.connections", 1))(_ =>
                 sbirds.observe.Metrics.upDown("skaka.ws.connections", -1)
               )
+              // キューがあふれたら（受け取りが追いつかない）、残りを捨ててすぐに切る
               val send = conn >>
-                (Stream.fromQueueNoneTerminated(q).map(m => WebSocketFrame.Text(m.asJson.noSpaces)) ++
+                (Stream.fromQueueNoneTerminated(c.queue).interruptWhen(c.kill.get.attempt)
+                  .map(m => WebSocketFrame.Text(m.asJson.noSpaces)) ++
                   Stream.emit(WebSocketFrame.Close()))
               val receive: fs2.Pipe[IO, WebSocketFrame, Unit] =
                 _.collect { case WebSocketFrame.Text(t, _) if t.length <= MaxFrame => t }

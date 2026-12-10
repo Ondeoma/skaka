@@ -8,7 +8,7 @@ import java.util.UUID
 // 会議中のやり取り（WebSocket /ws/{ticket} の JSON. {"type": "Chat", ...} の形）.
 // 映像・音声は参加者どうしが WebRTC で直接送り合い（メッシュ）、サーバーは SDP・ICE の中継と、参加者の状態・チャットを受け持つ.
 
-/** マイク・カメラ・画面共有・挙手の状態. screen は画面共有の MediaStream の id（共有していなければ None）. */
+/** マイク・カメラ・画面共有・挙手の状態. screen は画面共有の MediaStream の id（共有していなければ None. サーバーは 100 文字までに切る）. */
 final case class MediaState(audio: Boolean, video: Boolean, screen: Option[String] = None, hand: Boolean = false)
   derives ConfiguredCodec
 
@@ -72,6 +72,9 @@ enum ClientMsg derives ConfiguredCodec {
     target: String)
   case Deny(
     target: String)
+
+  /** 待機室の人を全員断る. */
+  case DenyAll()
   case SetHost(
     target: String,
     host: Boolean)
@@ -90,7 +93,10 @@ enum ClientMsg derives ConfiguredCodec {
 /** サーバー → 画面. */
 enum ServerMsg derives ConfiguredCodec {
 
-  /** 入れた. peers は自分以外の参加者、chat はこれまでの全員宛のチャット. */
+  /**
+   * 入れた. peers は自分以外の参加者、chat はこれまでの全員宛のチャット.
+   * iceServers は TURN を含む ICE サーバー（入室が決まってから渡す. 待機室の人には渡さない）.
+   */
   case Welcome(
     self: PeerInfo,
     peers: List[PeerInfo],
@@ -98,7 +104,8 @@ enum ServerMsg derives ConfiguredCodec {
     locked: Boolean,
     startedAt: String,
     recording: Option[RecordingNotice] = None,
-    transcribing: Option[TranscribeNotice] = None)
+    transcribing: Option[TranscribeNotice] = None,
+    iceServers: List[IceServer] = Nil)
 
   /** 待機室で主催者の許可を待っている. */
   case Waiting(
@@ -152,6 +159,9 @@ enum ServerMsg derives ConfiguredCodec {
   case Caption(
     line: TranscriptLine)
   case Pong()
+
+  /** エラー（message は表示の文言、code は ErrorCode のコード）. */
   case Error(
-    message: String)
+    message: String,
+    code: String = "")
 }

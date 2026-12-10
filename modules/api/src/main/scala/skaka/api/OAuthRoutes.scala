@@ -11,13 +11,6 @@ import skaka.shared.*
 import java.util.UUID
 
 /**
- * 認可を求める外部のサービス（OAUTH_CLIENTS で登録する）. redirectUri は完全一致で照合する.
- * scopes はそのサービスが求めてよいスコープ（read・write）.
- */
-type OAuthClient = sbirds.oauth.OAuthClient
-val OAuthClient = sbirds.oauth.OAuthClient
-
-/**
  * 外部のサービス（skuaka）への認可（OAuth 2.0 の認可コード + PKCE. 流れは sbirds.oauth.OAuthProvider）. 兄弟の skawau と同じ形.
  * 発行するトークンは、そのユーザーの API トークン（「<サービス名> 連携」. 設定の API トークンの一覧から失効できる）.
  * 取り決めは docs/skuaka-integration.md.
@@ -46,7 +39,7 @@ final class OAuthRoutes(oauth: OAuthStore, clients: List[OAuthClient], sessions:
     def consent(req: Request[IO], c: OAuthClient, p: Principal, scopes: List[String]): IO[OAuthProvider.Consent] = {
       val name = OAuthProvider.escape(c.name)
       val write = scopes.contains(TokenScope.Write)
-      val what = if write then "skaka の会議室を作成・変更し、会議の記録を読み取り" else "skaka の会議室と会議の記録を読み取り"
+      val what = if write then "skaka の会議室を作成し、会議室に付けた予定の写しを更新し" else "skaka のあなたの名前・メールアドレスを読み取り"
       IO.pure(OAuthProvider.Consent(
         s"$name との連携",
         s"""<h1>$name との連携</h1>
@@ -54,7 +47,7 @@ final class OAuthRoutes(oauth: OAuthStore, clients: List[OAuthClient], sessions:
            |<ul class="muted">${
             if write then "<li>予定に Web 会議（skaka の会議室）を付けるのに使います</li>" else ""
           }
-           |<li>会議に入ること・会議の中身を見ることはできません</li>
+           |<li>会議に入ること・会議の記録・録画・議事録を見ること、会議室を消すことはできません</li>
            |<li>設定の「API トークンと MCP」から、いつでも連携をやめられます</li></ul>""".stripMargin
       ))
     }

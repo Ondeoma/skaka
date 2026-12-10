@@ -18,14 +18,17 @@ final case class Ticket(room: Room, user: Option[User], guestName: Option[String
 /**
  * 会議中の状態（メモリ上. このノードの会議室だけ）. 状態の変化は Conference の純粋な関数で行い、
  * 送る・切るは状態を変えたのと同じ順番で各接続のキューに入れる（AtomicCell で1つずつ）. DB への書き込みは裏で順に行う.
+ * 中継（Signal）は状態を変えないので、セルを通さずに読むだけで送る. 最後に何か届いた時刻（seen）も別に持つ.
+ * 接続ごとのキューには上限があり、受け取りが追いつかない接続は切る（読まない接続にメモリを使い切らせない）.
  */
 final class Hub private (cell: AtomicCell[IO, Hub.State],
+                         seen: Ref[IO, Map[String, Instant]],
                          tickets: Ref[IO, Map[String, Ticket]],
                          dbq: Queue[IO, Effect],
-                         meetings: MeetingStore,
                          notices: Notices,
+                         ice: IceConfig,
                          transcription: Boolean) {
-  import Hub.State
+  import Hub.{Conn, GuestTurnTtl, MaxQueue, State}
 
   // ---------------------------------------------------------------- 切符
 
@@ -43,13 +46,14 @@ final class Hub private (cell: AtomicCell[IO, Hub.State],
 
   // ---------------------------------------------------------------- 接続
 
-  /** 切符で接続する. 接続ごとの id と、送るメッセージのキュー（None で切る）を返す. 切符が使えなければ None. */
-  def connect(ticketId: String): IO[Option[(String, Queue[IO, Option[ServerMsg]])]] =
+  /** 切符で接続する. 接続（id・送るメッセージのキュー・切る合図）を返す. 切符が使えなければ None. */
+  def connect(ticketId: String): IO[Option[Conn]] =
     take(ticketId).flatMap {
       case None => IO.pure(None)
       case Some(t) =>
         for {
-          q <- Queue.unbounded[IO, Option[ServerMsg]]
+          q <- Queue.bounded[IO, Option[ServerMsg]](MaxQueue)
+          kill <- Deferred[IO, Unit]
           now <- IO.realTimeInstant
           id = sbirds.auth.Crypto.randomToken(9)
           peer = PeerInfo(
@@ -62,19 +66,20 @@ final class Hub private (cell: AtomicCell[IO, Hub.State],
             MediaState(audio = false, video = false),
             now.toString
           )
+          conn = Conn(id, q, kill)
+          _ <- seen.update(_.updated(id, now))
           ba <- runWith { s =>
             val live = s.lives.getOrElse(t.room.id, Live(t.room.id, t.room.ownerId, t.room.lobby))
             val s1 = s.copy(
-              conns = s.conns.updated(id, q),
+              conns = s.conns.updated(id, conn),
               roomOf = s.roomOf.updated(id, t.room.id),
-              seen = s.seen.updated(id, now),
               keys = s.keys.updated(t.key, id)
             )
             apply(s1, t.room.id, Conference.arrive(live, peer, now, () => UUID.randomUUID()))
           }
           (before, after) = ba
           _ <- arrived(t.room, id, before.lives.get(t.room.id), after.lives.get(t.room.id))
-        } yield Some(id -> q)
+        } yield Some(conn)
     }
 
   /** 入ってきた後: 待機室に入った（持ち主がいなければプッシュ通知）・会議が始まった（招待された人にプッシュ通知）. */
@@ -89,39 +94,49 @@ final class Hub private (cell: AtomicCell[IO, Hub.State],
         IO.whenA(started)(notices.started(room, l.peers.flatMap(_.userId).toSet).start.void)
     }
 
-  def receive(peer: String, msg: ClientMsg): IO[Unit] = msg match {
-    case ClientMsg.Transcribe(true) if !transcription =>
-      run(s => (s, List(Effect.Send(peer, ServerMsg.Error("文字起こしは使えません（サーバーに Whisper が設定されていません）")))))
-    case _ => handle(peer, msg)
-  }
-
-  private def handle(peer: String, msg: ClientMsg): IO[Unit] =
-    IO.realTimeInstant.flatMap(now =>
-      run { s0 =>
-        val s = s0.copy(seen = if s0.conns.contains(peer) then s0.seen.updated(peer, now) else s0.seen)
-        s.roomOf.get(peer).flatMap(r => s.lives.get(r).map(r -> _)) match {
-          case Some((r, live)) => apply(s, r, Conference.handle(live, peer, msg, now, () => UUID.randomUUID()))
-          case None => (s, Nil)
-        }
-      }
-    )
-
-  /** しばらく何も届かない接続を切る（画面は20秒ごとに Ping を送る. スリープ・回線断で TCP が残っても、参加者に残らないように）. */
-  def reap(silent: FiniteDuration): IO[Unit] =
+  def receive(peer: String, msg: ClientMsg): IO[Unit] =
     IO.realTimeInstant.flatMap { now =>
-      cell.get.map(_.seen.collect { case (p, t) if t.plusMillis(silent.toMillis).isBefore(now) => p }.toList)
-    }.flatMap(_.traverse_(p =>
-      run(s => (s, List(Effect.Send(p, ServerMsg.Closed("接続が切れました（応答がありません）")), Effect.Disconnect(p)))) *> disconnect(p)
-    ))
+      seen.update(m => if m.contains(peer) then m.updated(peer, now) else m) *>
+        (msg match {
+          case ClientMsg.Transcribe(true) if !transcription =>
+            run(s => (s, List(Effect.Send(peer, Conference.error(ErrorCode.TranscriptionUnavailable)))))
+          // 中継は状態を変えないので、読むだけで送る（全部の会議室のセルを待たせない）
+          case _: ClientMsg.Signal => cell.get.flatMap(s => deliver(s, s, step(s, peer, msg, now)._2))
+          case _ => run(s => step(s, peer, msg, now))
+        })
+    }
+
+  private def step(s: State, peer: String, msg: ClientMsg, now: Instant): (State, List[Effect]) =
+    s.roomOf.get(peer).flatMap(r => s.lives.get(r).map(r -> _)) match {
+      case Some((r, live)) => apply(s, r, Conference.handle(live, peer, msg, now, () => UUID.randomUUID()))
+      case None => (s, Nil)
+    }
+
+  /**
+   * しばらく何も届かない接続を切る（画面は20秒ごとに Ping を送る. スリープ・回線断で TCP が残っても、参加者に残らないように）.
+   * あわせて、無効にされた・消された利用者の接続も切る（active は、渡した利用者のうち有効な人を返す）.
+   */
+  def reap(silent: FiniteDuration, active: Set[UUID] => IO[Set[UUID]] = IO.pure): IO[Unit] =
+    for {
+      now <- IO.realTimeInstant
+      quiet <- seen.get.map(_.collect { case (p, t) if t.plusMillis(silent.toMillis).isBefore(now) => p }.toList)
+      _ <- quiet.traverse_(kick(_, ErrorCode.PeerUnresponsive.message))
+      s <- cell.get
+      members = s.lives.values.flatMap(l => l.peers ++ l.waiting).flatMap(p => p.userId.map(p.id -> _)).toList
+      ok <- if members.isEmpty then IO.pure(Set.empty[UUID]) else active(members.map(_._2).toSet)
+      _ <- members.filterNot((_, u) => ok(u)).traverse_((p, _) => kick(p, ErrorCode.UserDisabled.message))
+    } yield ()
+
+  private def kick(peer: String, reason: String): IO[Unit] =
+    run(s => (s, List(Effect.Send(peer, ServerMsg.Closed(reason)), Effect.Disconnect(peer)))) *> disconnect(peer)
 
   /** 接続が切れた（何度呼んでもよい）. */
   def disconnect(peer: String): IO[Unit] =
     IO.realTimeInstant.flatMap(now =>
-      run { s =>
+      seen.update(_ - peer) *> run { s =>
         val s1 = s.copy(
           conns = s.conns - peer,
           roomOf = s.roomOf - peer,
-          seen = s.seen - peer,
           keys = s.keys.filterNot(_._2 == peer)
         )
         s.roomOf.get(peer).flatMap(r => s.lives.get(r).map(r -> _)) match {
@@ -196,38 +211,79 @@ final class Hub private (cell: AtomicCell[IO, Hub.State],
   private def runWith(f: State => (State, List[Effect])): IO[(State, State)] =
     cell.evalModify { s =>
       val (s2, fx) = f(s)
-      fx.traverse_ {
-        case Effect.Send(to, m) => (s2.conns.get(to) orElse s.conns.get(to)).traverse_(_.offer(Some(m)))
-        case Effect.Disconnect(to) => (s2.conns.get(to) orElse s.conns.get(to)).traverse_(_.offer(None))
-        case db => dbq.offer(db)
-      }.as(s2 -> (s, s2))
+      deliver(s, s2, fx).as(s2 -> (s, s2))
     }
+
+  /** 送る・切る・DB に書く. 宛先の接続は変えた後（なければ前）の状態から引く. */
+  private def deliver(before: State, after: State, fx: List[Effect]): IO[Unit] =
+    fx.traverse_ {
+      case Effect.Send(to, m) =>
+        (after.conns.get(to) orElse before.conns.get(to)).traverse_(c => withIce(m).flatMap(x => offer(c, Some(x))))
+      case Effect.Disconnect(to) => (after.conns.get(to) orElse before.conns.get(to)).traverse_(offer(_, None))
+      case db => dbq.offer(db)
+    }
+
+  /** キューに入れる. いっぱいなら（受け取りが追いつかない）その接続を切る. */
+  private def offer(c: Conn, m: Option[ServerMsg]): IO[Unit] =
+    c.queue.tryOffer(m).flatMap(ok =>
+      IO.unlessA(ok)(
+        sbirds.observe.Metrics.count("skaka.ws.overflow") *>
+          sbirds.observe.Log.report(ErrorCode.PeerTooSlow, s"peer=${c.id}") *> c.kill.complete(()).void
+      )
+    )
+
+  /**
+   * 入室が決まった人に、ICE サーバー（TURN の一時的な認証情報）を渡す. 待機室の人には渡さない.
+   * TURN のユーザー名は、メンバーは利用者の ID、ゲストは接続の id. ゲストの分は期限を短くする.
+   */
+  private def withIce(m: ServerMsg): IO[ServerMsg] = m match {
+    case w: ServerMsg.Welcome =>
+      IO.realTimeInstant.map { now =>
+        val servers = w.self.userId match {
+          case Some(u) => ice.forPeer(u.toString, now)
+          case None => ice.copy(ttl = ice.ttl.min(GuestTurnTtl)).forPeer(s"guest-${w.self.id}", now)
+        }
+        w.copy(iceServers = servers)
+      }
+    case other => IO.pure(other)
+  }
 }
 
 object Hub {
 
+  /** 1つの接続: 送るメッセージのキュー（None で切る. 上限 MaxQueue）と、すぐに切る合図（キューがあふれたとき）. */
+  final case class Conn(id: String, queue: Queue[IO, Option[ServerMsg]], kill: Deferred[IO, Unit])
+
   /**
-   * lives: 会議室 → いまの会議. conns: 接続 → 送るキュー. roomOf: 接続 → 会議室. seen: 接続 → 最後に何か届いた時刻.
+   * lives: 会議室 → いまの会議. conns: 接続 id → 接続. roomOf: 接続 → 会議室.
    * keys: 切符と一緒に発行した鍵 → 接続（文字起こしの音声を送るときに使う. 本人の画面しか知らない）.
    */
   final case class State(lives: Map[UUID, Live] = Map.empty,
-                         conns: Map[String, Queue[IO, Option[ServerMsg]]] = Map.empty,
+                         conns: Map[String, Conn] = Map.empty,
                          roomOf: Map[String, UUID] = Map.empty,
-                         seen: Map[String, Instant] = Map.empty,
                          keys: Map[String, String] = Map.empty)
 
-  /** Hub と、DB に履歴を書く裏の処理. transcription は文字起こし（Whisper）が使えるか. */
+  /**
+   * Hub と、DB に履歴を書く裏の処理. ice は ICE サーバーの設定（入室が決まった人に渡す）. transcription は文字起こし（Whisper）が使えるか.
+   * active は、渡した利用者のうち有効な人を返す（無効にされた人の接続を見回りで切る）.
+   */
   def resource(rooms: RoomStore,
                meetings: MeetingStore,
                notices: Notices = Notices.none,
-               transcription: Boolean = false): Resource[IO, Hub] =
+               ice: IceConfig = IceConfig(),
+               transcription: Boolean = false,
+               active: Set[UUID] => IO[Set[UUID]] = IO.pure): Resource[IO, Hub] =
     for {
       cell <- Resource.eval(AtomicCell[IO].of(State()))
+      seen <- Resource.eval(Ref.of[IO, Map[String, Instant]](Map.empty))
       tickets <- Resource.eval(Ref.of[IO, Map[String, Ticket]](Map.empty))
       q <- Resource.eval(Queue.unbounded[IO, Effect])
       _ <- writer(q, rooms, meetings).foreverM.background
-      hub = new Hub(cell, tickets, q, meetings, notices, transcription)
-      _ <- (IO.sleep(30.seconds) *> hub.reap(Silent)).foreverM.background
+      hub = new Hub(cell, seen, tickets, q, notices, ice, transcription)
+      _ <-
+      (IO.sleep(30.seconds) *> hub.reap(Silent, active).handleErrorWith(e =>
+        sbirds.observe.Log.report(ErrorCode.Unexpected, s"会議の見回りに失敗しました: $e", e)
+      )).foreverM.background
     } yield hub
 
   /** DB に履歴を書く（会議の開始・終了・入室・退出・チャットの数もここで数える）. */
@@ -250,4 +306,10 @@ object Hub {
 
   /** これより長く何も届かない接続は切る（画面の Ping は20秒ごと）. */
   val Silent: FiniteDuration = 75.seconds
+
+  /** 1つの接続の送るキューの上限（大人数で入った直後の SDP・ICE の中継が収まる数）. あふれたら切る. */
+  val MaxQueue = 2000
+
+  /** ゲストに渡す TURN の認証情報の期限（メンバーは IceConfig の ttl）. */
+  val GuestTurnTtl: FiniteDuration = 3.hours
 }

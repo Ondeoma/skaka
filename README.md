@@ -84,7 +84,7 @@ OIDC=dev scripts/dev-restart.sh
 **skuaka と試す**: skuaka の開発環境（画面 :5175）を起動しておくと、`SKUAKA_URL=http://localhost:5175`（`scripts/dev-env.sh` の既定）で連携できます。
 skuaka の設定の画面で「読み書き」の API トークンを作り、skaka の設定の画面に貼り付けてください。
 
-**skawau と試す（録画）**: skawau の開発環境（画面 :5176）を起動しておくと、`SKAWAU_URL=http://localhost:5176`（`scripts/dev-env.sh` の既定）で連携できます。
+**skawau と試す（録画）**: skawau の開発環境（画面 :8092）を起動しておくと、`SKAWAU_URL=http://localhost:8092`（`scripts/dev-env.sh` の既定）で連携できます。
 skawau 側の `scripts/dev-env.sh` の `OAUTH_CLIENTS` に skaka（`read write`）が登録してあります。skaka の設定の画面で「skawau と連携する」を押して許可してください。
 
 **文字起こしを試す**: OpenAI 互換の Whisper のサーバー（speaches・faster-whisper-server・whisper.cpp の server など）を手元で起動し、
@@ -99,8 +99,7 @@ skakapo の設定の画面で「読み書き」の API トークンを作り、s
 sbt test
 ```
 
-**DB マイグレーション**（`modules/db/src/main/resources/db/migration`）: 公開の前に `V1__schema.sql` の1本にまとめてあります。
-スキーマを変えるときは新しい番号の `V<n>__*.sql` を追加し、適用済みのファイルは書き換えないでください。
+**DB マイグレーション**（`modules/db/src/main/resources/db/migration`）: スキーマを変えるときは新しい番号の `V<n>__*.sql` を追加し、適用済みのファイルは書き換えないでください。
 
 ## 配布・起動
 
@@ -111,7 +110,7 @@ java -cp 'dist/lib/*' skaka.app.Main
 
 Docker: `scripts/dist.sh` のあと `docker build -f deploy/docker/app.Dockerfile -t skaka .`
 
-環境変数（すべては `modules/app/src/main/scala/skaka/app/Main.scala` の `Config`）:
+環境変数（すべては `modules/app/src/main/scala/skaka/app/Config.scala`）:
 
 | 変数 | 内容 |
 |---|---|
@@ -121,20 +120,20 @@ Docker: `scripts/dist.sh` のあと `docker build -f deploy/docker/app.Dockerfil
 | `OIDC_SCOPES` | 要求するスコープ（既定 `openid profile email`） |
 | `OIDC_GROUPS_CLAIM` / `OIDC_ALLOWED_GROUPS` | 所属グループのクレーム名（既定 `groups`）と、ログインを許すグループ（カンマ区切り. 未設定ならだれでも） |
 | `SESSION_DAYS` | ログインの有効日数（既定 14） |
-| `ICE_SERVERS` | WebRTC の STUN・TURN（JSON. 既定 `[{"urls":["stun:stun.l.google.com:19302"]}]`） |
-| `TURN_URLS` / `TURN_SECRET` / `TURN_TTL_HOURS` | TURN サーバー（coturn の `use-auth-secret`）. 参加者ごとに一時的な認証情報を作る（既定 12 時間有効） |
+| `ICE_SERVERS` | WebRTC の STUN・TURN（JSON. 既定 `[{"urls":["stun:stun.l.google.com:19302"]}]`. 既定のままだと参加者の IP が Google の公開 STUN に届くので、社内の STUN があれば指定する） |
+| `TURN_URLS` / `TURN_SECRET` / `TURN_TTL_HOURS` | TURN サーバー（coturn の `use-auth-secret`）. 入室が決まった参加者ごとに一時的な認証情報を作る（既定 12 時間有効. ゲストは 3 時間まで. 待機室の人には渡さない） |
 | `SKUAKA_URL` | 連携する skuaka の URL（未設定なら連携の機能を出さない） |
-| `SECRET_KEY` | skuaka・skawau のトークンを DB に暗号化して保存する鍵（変えると連携し直しが必要） |
+| `SECRET_KEY` | skuaka・skawau・skakapo のトークンを DB に暗号化して保存する鍵（必須. 開発用のログインのときだけ省ける. 変えると連携し直しが必要） |
 | `SKAWAU_URL` / `SKAWAU_CLIENT_ID` / `SKAWAU_CLIENT_SECRET` | 録画の保存先の skawau（3つとも設定したときだけ録画できる）. skawau の `OAUTH_CLIENTS` に、同じ id・secret と `redirectUri` = `${PUBLIC_URL}/api/integrations/skawau/callback`、`scopes` = `["read","write"]` を登録する |
 | `SKAWAU_INTERNAL_URL` | このサーバーから見た skawau の URL（既定は `SKAWAU_URL`） |
-| `RECORDING_DIR` | 録画中の一時ファイルを置くディレクトリ（既定は OS の一時ディレクトリの `skaka-recordings`. 1時間でおよそ 0.5〜1GB） |
+| `RECORDING_DIR` | 録画中の一時ファイルを置くディレクトリ（skawau と連携するときは必須. 開発用のログインのときだけ省けて、OS の一時ディレクトリの `skaka-recordings`. 1時間でおよそ 0.5〜1GB. 保存できなかった録画は 7 日で消す. 空きが 1 録画の上限より少ないと録画を始めない） |
 | `RECORDING_MAX_MB` | 1つの録画の上限（既定 8192） |
 | `WHISPER_URL` | 文字起こしに使う Whisper のサーバー（OpenAI 互換の API の `/v1` まで. 例 `http://whisper:8000/v1`）. 未設定なら文字起こしの機能を出さない |
 | `WHISPER_MODEL` | Whisper のモデルの名前（そのサーバーでの名前. 既定 `whisper-1`. 例: speaches なら `Systran/faster-whisper-large-v3`・日本語向けの `kotoba-tech/kotoba-whisper-v2.0-faster`） |
 | `WHISPER_LANGUAGE` / `WHISPER_API_KEY` / `WHISPER_CONCURRENCY` / `WHISPER_PROMPT` | 言語（既定 `ja`）・API キー（要るサーバーだけ. Bearer で送る）・同時に送る数（既定 2）・認識のヒントにする文（社名・用語など） |
 | `SKAKAPO_URL` | 議事録・要約を頼む skakapo の URL（未設定なら議事録の機能を出さない） |
 | `SKAKAPO_INTERNAL_URL` / `SKAKAPO_REQUEST_TYPE` | このサーバーから見た skakapo の URL（既定は `SKAKAPO_URL`）・議事録を頼むときの依頼の種類（項目 `title`・`description` を持つもの. 既定 `other`） |
-| `OAUTH_CLIENTS` | skaka を使う外部のサービス（skuaka）. `[{"id":"skuaka","secret":"…（16文字以上）","redirectUri":"https://…/api/integrations/skaka/callback","name":"skuaka","scopes":["read","write"]}]` |
+| `OAUTH_CLIENTS` | skaka を使う外部のサービス（skuaka）. `[{"id":"skuaka","secret":"…（16文字以上）","redirectUri":"https://…/api/integrations/skaka/callback","name":"skuaka","scopes":["read","write"]}]`. 発行したトークンで呼べるのは、会議室の作成（`POST /api/rooms`）・予定の写しの更新（`PUT /api/rooms/{コード}/event`）・`GET /api/me` だけ |
 | `RATE_LIMIT_AUTH` / `RATE_LIMIT_PUBLIC` | IP ごとの1分あたりの回数の上限。ログインと OAuth の認可の画面（`/auth/…`・`/oauth/authorize`、既定 20）と、OAuth のトークンの発行・失効（`/oauth/token`・`/oauth/revoke`）・ログインなしで使える会議室の入口（`/api/rooms/{コード}/entry`・`join`）（既定 120）。0 で制限しない。超えたら 429 |
 | `TRUSTED_PROXIES` | リバースプロキシの IP か CIDR（カンマ区切り）。そこから来た要求だけ `X-Forwarded-For` から利用者の IP を読む。未設定なら直接つないできた相手の IP で数える（リバースプロキシの後ろに置くときは必ず設定する） |
 | `HTTP_PORT` | 待ち受けるポート（既定 8080） |
@@ -150,8 +149,14 @@ Docker: `scripts/dist.sh` のあと `docker build -f deploy/docker/app.Dockerfil
 
 - 映像・音声は参加者どうしが直接送り合います（メッシュ. サーバーは中継しません）. 人数が増えるほど各端末が送る量が増えるため、
   自動で映像の送る量を下げます. 目安は 2〜8 人、上限は 50 人（会議室ごと）です.
+- メッシュなので、参加者どうし（ゲストを含む）には互いの IP アドレスが見えます（TURN だけを使わせる設定にしない限り）.
 - 社内の LAN の中ではそのままつながりますが、会社の外・モバイル回線・厳しいファイアウォールの中からは、**TURN サーバー**が必要になることがあります.
   coturn を `use-auth-secret` で動かし、`TURN_URLS=turn:turn.example.com:3478,turns:turn.example.com:5349` と `TURN_SECRET` を設定してください.
+  TURN の認証情報は、入室が決まった人（待機室で許可された人）にだけ渡します. coturn の側でも、社内・ループバックのアドレスへの中継を断り
+  （`denied-peer-ip=10.0.0.0-10.255.255.255`・`172.16.0.0-172.31.255.255`・`192.168.0.0-192.168.255.255`・`127.0.0.0-127.255.255.255`・`::1` など）、
+  1 人・全体の量に上限を置いてください（`user-quota`・`total-quota`）.
+- 定員は会議に入っている人で数えます（50 人. 主催者は満員でも入れます）. 待機室には別に 20 人まで待てます.
+  主催者が退出させた人は、その会議の間は入り直しても待機室に回ります.
 - 会議中の状態はアプリのメモリにあります. 複数ノードで動かすときは、同じ会議室が同じノードに届くように（`/ws/` と `/api/rooms/{code}/join` を
   会議室のコードで振り分けるか、スティッキーセッションで）してください.
 - リバースプロキシでは `/ws/` の WebSocket（`Upgrade` ヘッダー）を通してください.

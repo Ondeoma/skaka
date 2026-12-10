@@ -45,19 +45,27 @@ object Config {
         case (None, None, None) if devLogin => Right(None)
         case _ => Left("OIDC_ISSUER・OIDC_CLIENT_ID・OIDC_CLIENT_SECRET を設定してください（開発中は DEV_LOGIN=true で省略できます）")
       }
+      // 連携のトークンを暗号化する鍵. 無いと再起動で読めなくなるので、開発用のログインのとき以外は必須
+      secretKey <- if devLogin then Right(opt("SECRET_KEY")) else required("SECRET_KEY").map(Some(_))
       skawau <- (opt("SKAWAU_URL"), opt("SKAWAU_CLIENT_ID"), opt("SKAWAU_CLIENT_SECRET")) match {
         case (Some(u), Some(id), Some(sec)) =>
-          Right(Some(SkawauConfig(
-            u.stripSuffix("/"),
-            opt("SKAWAU_INTERNAL_URL").getOrElse(u).stripSuffix("/"),
-            id,
-            sec,
-            opt("RECORDING_DIR").getOrElse(java.nio.file.Paths.get(
-              sys.props("java.io.tmpdir"),
-              "skaka-recordings"
-            ).toString),
-            int("RECORDING_MAX_MB").getOrElse(8192).toLong * 1024 * 1024
-          )))
+          // 録画中の一時ファイルの置き場所. 本番では OS の一時ディレクトリ（ほかの利用者も書ける）を使わない
+          val dir = opt("RECORDING_DIR") match {
+            case Some(d) => Right(d)
+            case None if devLogin =>
+              Right(java.nio.file.Paths.get(sys.props("java.io.tmpdir"), "skaka-recordings").toString)
+            case None => Left("skawau と連携するときは RECORDING_DIR（録画中の一時ファイルの置き場所）を設定してください")
+          }
+          dir.map(d =>
+            Some(SkawauConfig(
+              u.stripSuffix("/"),
+              opt("SKAWAU_INTERNAL_URL").getOrElse(u).stripSuffix("/"),
+              id,
+              sec,
+              d,
+              int("RECORDING_MAX_MB").getOrElse(8192).toLong * 1024 * 1024
+            ))
+          )
         case (None, None, None) => Right(None)
         case _ => Left("skawau と連携するときは SKAWAU_URL・SKAWAU_CLIENT_ID・SKAWAU_CLIENT_SECRET を設定してください")
       }
@@ -77,7 +85,7 @@ object Config {
       ),
       staticDir = opt("STATIC_DIR"),
       skuakaUrl = opt("SKUAKA_URL").map(_.stripSuffix("/")),
-      secretKey = opt("SECRET_KEY"),
+      secretKey = secretKey,
       skawau = skawau,
       whisper = opt("WHISPER_URL").map(u =>
         WhisperConfig(

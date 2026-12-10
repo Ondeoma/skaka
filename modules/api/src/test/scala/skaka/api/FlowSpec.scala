@@ -2,7 +2,6 @@ package skaka.api
 
 import sbirds.db.*
 import cats.effect.*
-import cats.effect.std.Queue
 import cats.syntax.all.*
 import io.circe.Json
 import io.circe.syntax.*
@@ -75,7 +74,7 @@ class FlowSpec extends munit.CatsEffectSuite {
       users = new UserStore(xa)
       rooms = new RoomStore(xa, users)
       meetings = new MeetingStore(xa)
-      hub <- Hub.resource(rooms, meetings, transcription = true)
+      hub <- Hub.resource(rooms, meetings, ice = apiCfg.ice, transcription = true)
       fake <- Resource.eval(FakeSkuaka.create)
       fsw <- Resource.eval(FakeSkawau.create)
       dir <- Resource.make(IO.blocking(java.nio.file.Files.createTempDirectory("skaka-rec")))(d =>
@@ -218,7 +217,9 @@ class FlowSpec extends munit.CatsEffectSuite {
     if r.status.isSuccess then r.as[A] else r.bodyText.compile.string.flatMap(t => IO(fail(s"${r.status}: $t")))
 
   /** 切符で接続し、届いたメッセージを読むための小道具. */
-  private final class Conn(val id: String, q: Queue[IO, Option[ServerMsg]]) {
+  private final class Conn(val hc: Hub.Conn) {
+    val id: String = hc.id
+    private val q = hc.queue
 
     /** 条件に合うメッセージが届くまで読む（それまでのものは捨てる）. */
     def await[A](pf: PartialFunction[ServerMsg, A]): IO[A] =
@@ -231,7 +232,7 @@ class FlowSpec extends munit.CatsEffectSuite {
   }
 
   private def connect(ticket: String): IO[Conn] =
-    fixture().hub.connect(ticket).map(_.getOrElse(fail("切符が使えない"))).map((id, q) => Conn(id, q))
+    fixture().hub.connect(ticket).map(_.getOrElse(fail("切符が使えない"))).map(Conn(_))
 
   private def join(token: Option[String], code: String, guest: Option[String] = None): IO[JoinDto] =
     call(token, Method.POST, s"/api/rooms/$code/join", Some(JoinReq(guest).asJson)).flatMap(json[JoinDto])
@@ -312,18 +313,18 @@ class FlowSpec extends munit.CatsEffectSuite {
       _ = assertEquals((en.name, en.me, en.guestAccess), ("週次", None, true))
       // ログインしていない人には、持ち主のメールアドレスを見せない
       _ = assertEquals((en.owner.name, en.owner.email), ("主催 花子", None))
-      // 切符には ICE サーバー（STUN と、一時的な TURN の認証情報）
+      // ICE サーバー（STUN と、一時的な TURN の認証情報）は、入室が決まったとき（Welcome）に渡す
       ja <- join(Some(a), r.code)
-      _ = assertEquals(ja.iceServers.size, 2)
-      _ = assert(ja.iceServers(1).username.exists(_.contains(":")) && ja.iceServers(1).credential.nonEmpty)
       ca <- connect(ja.ticket)
-      me <- ca.await { case ServerMsg.Welcome(self, peers, _, _, _, _, _) => (self, peers) }
+      me <- ca.await { case ServerMsg.Welcome(self, peers, _, _, _, _, _, ice) => (self, peers, ice) }
       _ = assertEquals((me._1.host, me._2), (true, Nil))
+      _ = assertEquals(me._3.size, 2)
+      _ = assert(me._3(1).username.exists(_.endsWith(s":${me._1.userId.get}")) && me._3(1).credential.nonEmpty)
       // 切符は1回だけ
       again <- fixture().hub.connect(ja.ticket)
       _ = assertEquals(again, None)
       cb <- join(Some(b), r.code).flatMap(j => connect(j.ticket))
-      wb <- cb.await { case ServerMsg.Welcome(self, peers, _, _, _, _, _) => (self, peers) }
+      wb <- cb.await { case ServerMsg.Welcome(self, peers, _, _, _, _, _, _) => (self, peers) }
       _ = assertEquals((wb._1.host, wb._2.map(_.name)), (false, List("主催 花子")))
       jn <- ca.await { case ServerMsg.Joined(p) => p }
       _ = assertEquals(jn.name, "参加 次郎")
@@ -339,7 +340,7 @@ class FlowSpec extends munit.CatsEffectSuite {
       ch <- ca.await { case ServerMsg.Chat(m) => m }
       _ = assertEquals((ch.text, ch.name), ("こんにちは", "参加 次郎"))
       _ <- fixture().hub.receive(cb.id, ClientMsg.Lock(true))
-      er <- cb.await { case ServerMsg.Error(m) => m }
+      er <- cb.await { case ServerMsg.Error(m, _) => m }
       _ = assert(er.contains("主催者"))
       // ゲスト: ログインしていなければ名前が要る. 待機室で待ち、主催者が許可する
       noName <- call(None, Method.POST, s"/api/rooms/${r.code}/join", Some(JoinReq(None).asJson))
@@ -349,8 +350,10 @@ class FlowSpec extends munit.CatsEffectSuite {
       lb <- ca.await { case ServerMsg.Lobby(ws) => ws }
       _ = assertEquals(lb.map(p => (p.name, p.guest)), List(("ゲスト", true)))
       _ <- fixture().hub.receive(ca.id, ClientMsg.Admit(cg.id))
-      wg <- cg.await { case ServerMsg.Welcome(_, peers, chat, _, _, _, _) => (peers, chat) }
+      wg <- cg.await { case ServerMsg.Welcome(_, peers, chat, _, _, _, _, ice) => (peers, chat, ice) }
       _ = assertEquals((wg._1.size, wg._2.map(_.text)), (2, List("こんにちは")))
+      // ゲストの TURN のユーザー名は接続ごと（期限は短い）
+      _ = assert(wg._3.exists(_.username.exists(_.endsWith(s":guest-${cg.id}"))), wg._3)
       // ロック中は新しく入れない
       _ <- fixture().hub.receive(ca.id, ClientMsg.Lock(true))
       cl <- join(Some(b), r.code).flatMap(j => connect(j.ticket))
@@ -729,7 +732,18 @@ class FlowSpec extends munit.CatsEffectSuite {
       _ = assertEquals(up.event, Some(moved))
       // 名前が予定のタイトルのままなら、名前も合わせる. 手で名前を変えた会議室は変えない
       _ = assertEquals(up.name, "設計レビュー（延期）")
-      _ <- call(Some(at), Method.PUT, s"/api/rooms/${room.code}", Some(RoomReq("レビュー会").asJson)).flatMap(json[RoomDto])
+      // 連携のトークンで呼べるのは、会議室の作成・予定の写しの更新・自分の情報だけ
+      denied <- List(
+        (Method.GET, "/api/rooms"),
+        (Method.GET, "/api/meetings"),
+        (Method.GET, "/api/recordings"),
+        (Method.PUT, s"/api/rooms/${room.code}"),
+        (Method.DELETE, s"/api/rooms/${room.code}")
+      ).traverse((m, p) => call(Some(at), m, p, Some(RoomReq("レビュー会").asJson)).map(_.status))
+      _ = assertEquals(denied.distinct, List(Status.Forbidden))
+      meOk <- call(Some(at), Method.GET, "/api/me")
+      _ = assertEquals(meOk.status, Status.Ok)
+      _ <- call(a, Method.PUT, s"/api/rooms/${room.code}", RoomReq("レビュー会").asJson).flatMap(json[RoomDto])
       kept <- call(
         Some(at),
         Method.PUT,
@@ -744,29 +758,29 @@ class FlowSpec extends munit.CatsEffectSuite {
       _ = assertEquals(ts.map(t => (t.name, t.scope)), List(("skuaka 連携", "write")))
       // 失効させると使えない
       _ <- f.app.run(Request[IO](Method.POST, uri"/oauth/revoke").withEntity(UrlForm("token" -> at)).putHeaders(basic))
-      gone <- call(Some(at), Method.GET, "/api/rooms")
+      gone <- call(Some(at), Method.GET, "/api/me")
       _ = assertEquals(gone.status, Status.Unauthorized)
       // コードは1回だけ. もう一度使われたら（漏れた）、そのコードで発行したトークンも失効させる
       ok2 <- f.app.run(Request[IO](Method.POST, uri"/oauth/authorize").withEntity(form)
         .putHeaders(Cookie(RequestCookie("skaka_session", a), RequestCookie("skaka_oauth_csrf", csrf))))
       code2 = location(ok2).params("code")
       at2 <- token(code2).flatMap(json[Json]).map(_.hcursor.get[String]("access_token").getOrElse(""))
-      live <- call(Some(at2), Method.GET, "/api/rooms")
+      live <- call(Some(at2), Method.GET, "/api/me")
       _ = assertEquals(live.status, Status.Ok)
       again <- token(code2)
       _ = assertEquals(again.status, Status.BadRequest)
-      dead <- call(Some(at2), Method.GET, "/api/rooms")
+      dead <- call(Some(at2), Method.GET, "/api/me")
       _ = assertEquals(dead.status, Status.Unauthorized)
     } yield ()
   }
 
   /** 文字起こしの音声を送る（本文はそのまま. 偽の Whisper は本文を UTF-8 の文字として返す）. */
   private def speech(key: String, text: String, mime: String = "audio/wav"): IO[Response[IO]] =
-    fixture().app.run(Request[IO](Method.POST, Uri.unsafeFromString(s"/api/speech/$key?ago=1500"))
-      .withEntity(text.getBytes("UTF-8"))(using EntityEncoder.byteArrayEncoder).putHeaders(Header.Raw(
-        CIString("Content-Type"),
-        mime
-      )))
+    fixture().app.run(Request[IO](Method.POST, uri"/api/speech?ago=1500")
+      .withEntity(text.getBytes("UTF-8"))(using EntityEncoder.byteArrayEncoder).putHeaders(
+        Header.Raw(CIString("Content-Type"), mime),
+        Header.Raw(CIString(SpeechRoutes.KeyHeader), key)
+      ))
 
   test("文字起こしと議事録: 主催者だけが始める・話した人の名前で全員に字幕・会議の記録に残る・skakapo に議事録を頼んで取り込む") {
     val f = fixture()
@@ -788,7 +802,7 @@ class FlowSpec extends munit.CatsEffectSuite {
       s0 <- speech(jb.key, "まだです")
       _ = assertEquals(s0.status, Status.Conflict)
       _ <- f.hub.receive(cb.id, ClientMsg.Transcribe(true))
-      e <- cb.await { case ServerMsg.Error(m) => m }
+      e <- cb.await { case ServerMsg.Error(m, _) => m }
       _ = assert(e.contains("主催者"), e)
       _ <- f.hub.receive(ca.id, ClientMsg.Transcribe(true))
       n <- cb.await { case ServerMsg.Transcribing(n) => n }
@@ -933,12 +947,65 @@ class FlowSpec extends munit.CatsEffectSuite {
     } yield ()
   }
 
+  test("守り（会議）: 自分あての中継はしない・受け取らない接続はキューがあふれたら切る") {
+    val f = fixture()
+    for {
+      a <- login("受信 遅い", "slow@example.com")
+      b <- login("送信 多い", "flood@example.com")
+      r <- call(a, Method.POST, "/api/rooms", RoomReq("あふれ").asJson).flatMap(json[RoomDto])
+      ca <- join(Some(a), r.code).flatMap(j => connect(j.ticket))
+      _ <- ca.await { case w: ServerMsg.Welcome => () }
+      cb <- join(Some(b), r.code).flatMap(j => connect(j.ticket))
+      _ <- cb.await { case w: ServerMsg.Welcome => () }
+      // 自分あての中継は捨てる（自分のキューに溜められない）
+      _ <- f.hub.receive(cb.id, ClientMsg.Signal(cb.id, Json.obj("x" -> 1.asJson)))
+      _ <- f.hub.receive(cb.id, ClientMsg.Ping())
+      first <- cb.await { case m @ (_: ServerMsg.Signal | _: ServerMsg.Pong) => m }
+      _ = assertEquals(first, ServerMsg.Pong())
+      // a が読まないまま、上限を超えて送られると、a の接続を切る合図が出る
+      _ <- (1 to Hub.MaxQueue + 10).toList.traverse_(_ =>
+        f.hub.receive(cb.id, ClientMsg.Signal(ca.id, Json.obj("candidate" -> "c".asJson)))
+      )
+      killed <- ca.hc.kill.tryGet
+      _ = assert(killed.isDefined)
+      _ <- f.hub.disconnect(ca.id) *> f.hub.disconnect(cb.id)
+    } yield ()
+  }
+
+  test("待機室を使う会議室: 入っている人の一覧は持ち主と入っている人だけ. 会議室の URL は持ち主が作り直せる") {
+    for {
+      a <- login("待機 持ち主", "lobby-owner@example.com")
+      b <- login("待機 他人", "lobby-other@example.com")
+      r <- call(a, Method.POST, "/api/rooms", RoomReq("待つ部屋", lobby = true).asJson).flatMap(json[RoomDto])
+      ca <- join(Some(a), r.code).flatMap(j => connect(j.ticket))
+      _ <- ca.await { case w: ServerMsg.Welcome => () }
+      mine <- call(a, Method.GET, s"/api/rooms/${r.code}/live").flatMap(json[LiveDto])
+      _ = assertEquals(mine.peers.map(_.name), List("待機 持ち主"))
+      other <- call(b, Method.GET, s"/api/rooms/${r.code}/live").flatMap(json[LiveDto])
+      _ = assertEquals(other.peers, Nil)
+      // 作り直せるのは持ち主だけ. 前のコードでは見つからない
+      no <- call(b, Method.POST, s"/api/rooms/${r.code}/code")
+      _ = assertEquals(no.status, Status.Forbidden)
+      nr <- call(a, Method.POST, s"/api/rooms/${r.code}/code").flatMap(json[RoomDto])
+      _ = assert(nr.code != r.code && nr.url.endsWith(nr.code))
+      old <- call(a, Method.GET, s"/api/rooms/${r.code}")
+      _ = assertEquals(old.status, Status.NotFound)
+      _ <- fixture().hub.disconnect(ca.id)
+    } yield ()
+  }
+
+  test("文字起こしの音声: 鍵は見出しで送る（無ければ 401）") {
+    fixture().app.run(Request[IO](Method.POST, uri"/api/speech?ago=0").withEntity("x")).map(r =>
+      assertEquals(r.status, Status.Unauthorized)
+    )
+  }
+
   test("返事のない接続は切る（参加者から外す）") {
     for {
       a <- login("寝落ち", "sleep@example.com")
       r <- call(a, Method.POST, "/api/rooms", RoomReq("夜").asJson).flatMap(json[RoomDto])
       c <- join(Some(a), r.code).flatMap(j => connect(j.ticket))
-      _ <- c.await { case ServerMsg.Welcome(_, _, _, _, _, _, _) => () }
+      _ <- c.await { case ServerMsg.Welcome(_, _, _, _, _, _, _, _) => () }
       _ <- IO.sleep(20.millis) *> fixture().hub.reap(10.millis)
       rs <- c.closed
       _ = assert(rs.contains("応答"), rs)

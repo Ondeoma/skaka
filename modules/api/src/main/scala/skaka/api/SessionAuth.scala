@@ -20,7 +20,9 @@ final class SessionAuth(users: UserStore, cfg: ApiConfig) {
   def fromRequest(req: Request[IO]): IO[Option[Principal]] =
     bearer(req) match {
       case Some(t) if ApiKeys.looksLike(t) =>
-        users.findToken(Crypto.sha256(t), Instant.now()).map(_.map((u, id, scope) => Principal(u, Some(id -> scope))))
+        users.findToken(Crypto.sha256(t), Instant.now()).map(_.map((u, id, scope, client) =>
+          Principal(u, Some(id -> scope), client)
+        ))
       case Some(_) => IO.pure(None)
       case None =>
         cookie.token(req).filter(_.nonEmpty) match {

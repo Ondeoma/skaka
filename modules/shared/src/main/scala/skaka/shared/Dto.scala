@@ -124,9 +124,11 @@ final case class JoinReq(name: Option[String]) derives Encoder.AsObject, Decoder
 /** WebRTC の ICE サーバー（sbirds-lib）. */
 export sbirds.shared.IceServer
 
-/** 入るための切符（WebSocket /ws/{ticket} で使う. 1回だけ・60秒）. */
-/** ticket は WebSocket /ws/{ticket} に1回だけ使う. key は会議中に文字起こしの音声を送るときの鍵（URL に載せないよう別にしてある）. */
-final case class JoinDto(ticket: String, iceServers: List[IceServer], key: String = "") derives ConfiguredCodec
+/**
+ * 入るための切符. ticket は WebSocket /ws/{ticket} に1回だけ・2分まで使える. key は会議中に文字起こしの音声を送るときの鍵
+ * （X-Speech-Key の見出しで送る. URL に載せない）. ICE サーバーは入室が決まってから ServerMsg.Welcome で渡す.
+ */
+final case class JoinDto(ticket: String, key: String = "") derives ConfiguredCodec
 
 /** いま入っている人（会議室の一覧・MCP 用）. */
 final case class LiveDto(code: String, peers: List[PeerInfo], waiting: Int, locked: Boolean, startedAt: Option[String])
@@ -157,6 +159,9 @@ final case class MeetingDetailDto(meeting: MeetingDto,
                                   transcript: List[TranscriptLine] = Nil,
                                   minutes: List[MinutesDto] = Nil) derives ConfiguredCodec
 
+/** 会議の録画・議事録（会議の記録の画面が、保存中・作成中に読み直す）. */
+final case class MeetingOutputsDto(recordings: List[RecordingDto], minutes: List[MinutesDto]) derives ConfiguredCodec
+
 // ------------------------------------------------------------------ 議事録・要約（skakapo に頼む）
 
 /**
@@ -178,14 +183,21 @@ final case class MinutesDto(id: UUID,
 
 /** 会議の記録を Markdown にする（画面のコピー・ダウンロードと、skakapo に渡す文字起こしで共通. time は時刻の書き方）. */
 object MeetingText {
+
+  /**
+   * 会議の記録の Markdown（議事録の依頼に添付する）. 名前・本文は参加者（ゲストを含む）が書いたものなので、
+   * 名前の改行・制御文字は空白にし、本文の2行目からは字下げして、行の頭（「[10:00] 名前:」）を偽れないようにする.
+   */
   def markdown(d: MeetingDetailDto, title: String, time: String => String): String = {
+    def name(s: String) = s.map(c => if (Character.isISOControl(c)) ' ' else c).trim
+    def body(s: String) = s.replace("\r\n", "\n").replace('\r', '\n').replace("\n", "\n    ")
     def span(p: ParticipantDto) = s"${time(p.joinedAt)}〜${p.leftAt.fold("")(time)}"
     val head = List(s"# $title", "", "## 参加者") ++
-      d.participants.map(p => s"- ${p.name}${if (p.guest) "（ゲスト）" else ""} ${span(p)}")
+      d.participants.map(p => s"- ${name(p.name)}${if (p.guest) "（ゲスト）" else ""} ${span(p)}")
     val tr = if (d.transcript.isEmpty) Nil
-    else "" :: "## 文字起こし" :: d.transcript.map(t => s"[${time(t.at)}] ${t.name}: ${t.text}")
+    else "" :: "## 文字起こし" :: d.transcript.map(t => s"[${time(t.at)}] ${name(t.name)}: ${body(t.text)}")
     val chat = "" :: "## チャット" ::
-      (if (d.chat.isEmpty) List("（なし）") else d.chat.map(c => s"[${time(c.at)}] ${c.name}: ${c.text}"))
+      (if (d.chat.isEmpty) List("（なし）") else d.chat.map(c => s"[${time(c.at)}] ${name(c.name)}: ${body(c.text)}"))
     (head ++ tr ++ chat).mkString("\n")
   }
 }
@@ -219,7 +231,11 @@ final case class RecordingDto(id: UUID,
                               fileUrl: Option[String],
                               error: Option[String],
                               shared: Int,
-                              mine: Boolean) derives Encoder.AsObject, Decoder
+                              mine: Boolean) derives Encoder.AsObject, Decoder {
+
+  /** 大きさの表示（1.5 MB・300 KB）. */
+  def sizeText: String = if (bytes >= 1048576) f"${bytes / 1048576.0}%.1f MB" else s"${bytes / 1024} KB"
+}
 
 object RecordingStatus {
   val Recording = "recording"

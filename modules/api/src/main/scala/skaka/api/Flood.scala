@@ -4,8 +4,9 @@ import cats.effect.*
 import skaka.shared.*
 
 /**
- * 1つの接続から受け付けるメッセージの数の上限（10秒ごと. 超えた分は捨てる）. 全員に送られるチャット・リアクションは少なめに.
- * 中継（SDP・ICE）は、大人数で入った直後にまとめて届くので多めにしてある.
+ * 1つの接続から受け付けるメッセージの数の上限（10秒ごと. 超えた分は捨てる）. 全員に送られるもの・状態を変えるもの
+ * （チャット・リアクション・マイクなどの状態・主催者の操作）は少なめに数える.
+ * 中継（SDP・ICE）と Ping は、大人数で入った直後にまとめて届くので多めにしてある.
  */
 final class Flood private (ref: Ref[IO, (Long, Int, Int)]) {
   import Flood.*
@@ -13,8 +14,8 @@ final class Flood private (ref: Ref[IO, (Long, Int, Int)]) {
   def allow(m: ClientMsg): IO[Boolean] = IO.monotonic.flatMap { t =>
     val now = t.toMillis
     val broad = m match {
-      case _: ClientMsg.Chat | _: ClientMsg.React => true
-      case _ => false
+      case _: ClientMsg.Signal | _: ClientMsg.Ping => false
+      case _ => true
     }
     ref.modify {
       (start, all, chat) =>

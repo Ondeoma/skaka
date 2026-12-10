@@ -55,18 +55,18 @@ final class McpRoutes(api: HttpRoutes[IO], sessions: SessionAuth, publicUrl: Str
   private val hm = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
 
   private def at(c: Ctx, iso: String): String =
-    Try(Instant.parse(iso)).toOption.fold(iso)(i => {
+    Dates.instant(iso).fold(iso)(i => {
       val z = i.atZone(c.zone); s"${dayText(z.toLocalDate)} ${z.format(hm)}"
     })
 
   /** 時刻だけ（13:05）. */
   private def clock(c: Ctx, iso: String): String =
-    Try(Instant.parse(iso)).toOption.fold(iso)(_.atZone(c.zone).format(hm))
+    Dates.instant(iso).fold(iso)(_.atZone(c.zone).format(hm))
 
   private def span(c: Ctx, allDay: Boolean, s: String, e: String): String =
     if allDay then if s == e then s"$s 終日" else s"$s〜$e 終日"
     else
-      (Try(Instant.parse(s)).toOption, Try(Instant.parse(e)).toOption) match {
+      (Dates.instant(s), Dates.instant(e)) match {
         case (Some(a), Some(b)) =>
           val (x, y) = (a.atZone(c.zone), b.atZone(c.zone))
           if x.toLocalDate == y.toLocalDate then s"${dayText(x.toLocalDate)} ${x.format(hm)}–${y.format(hm)}"
@@ -77,14 +77,14 @@ final class McpRoutes(api: HttpRoutes[IO], sessions: SessionAuth, publicUrl: Str
   /** 日時（2026-11-16T10:00、2026-11-16 10:00、オフセット付き）を UTC にする. */
   private def instant(s: String, zone: ZoneId): Either[String, Instant] = {
     val t = s.trim.replace(' ', 'T')
-    Try(Instant.parse(t)).toOption
+    Dates.instant(t)
       .orElse(Try(java.time.OffsetDateTime.parse(t).toInstant).toOption)
       .orElse(Try(LocalDateTime.parse(t).atZone(zone).toInstant).toOption)
       .toRight(s"日時は yyyy-MM-ddTHH:mm で指定してください: $s")
   }
 
   private def date(s: String): Either[String, LocalDate] =
-    Try(LocalDate.parse(s.trim.take(10))).toEither.left.map(_ => s"日付は yyyy-MM-dd で指定してください: $s")
+    Dates.date(s.trim.take(10)).toRight(s"日付は yyyy-MM-dd で指定してください: $s")
 
   // ------------------------------------------------------------------ 引数
 
@@ -100,7 +100,14 @@ final class McpRoutes(api: HttpRoutes[IO], sessions: SessionAuth, publicUrl: Str
   private def uuid(s: String): Either[String, UUID] =
     Try(UUID.fromString(s.trim)).toEither.left.map(_ => s"ID が正しくありません: $s")
   private def code(a: ACursor): Either[String, String] =
-    need(a, "room").flatMap(r => RoomCode.parse(r).toRight(s"会議室のコード・URL が正しくありません: $r"))
+    need(a, "room").flatMap(roomCode)
+
+  /** 省ける会議室の引数（コードか URL）. */
+  private def optCode(a: ACursor): Either[String, Option[String]] =
+    opt(a, "room").filter(_.nonEmpty).traverse(roomCode)
+
+  private def roomCode(r: String): Either[String, String] =
+    RoomCode.parse(r).toRight(s"会議室のコード・URL が正しくありません: $r")
 
   private def lift[A](e: Either[String, A]): IO[Either[String, A]] = IO.pure(e)
   extension [A](io: IO[Either[String, A]]) {
@@ -125,8 +132,7 @@ final class McpRoutes(api: HttpRoutes[IO], sessions: SessionAuth, publicUrl: Str
 
   /** 録画の1行. */
   private def recordingLine(c: Ctx, r: RecordingDto): String = {
-    val size = if r.bytes >= 1024 * 1024 then f"${r.bytes / 1048576.0}%.1f MB" else s"${r.bytes / 1024} KB"
-    s"- 録画「${r.title}」（${r.by}, ${clock(c, r.startedAt)}〜${r.endedAt.fold("")(clock(c, _))}, $size）${RecordingStatus.label(r.status)}" +
+    s"- 録画「${r.title}」（${r.by}, ${clock(c, r.startedAt)}〜${r.endedAt.fold("")(clock(c, _))}, ${r.sizeText}）${RecordingStatus.label(r.status)}" +
       r.fileUrl.fold("")(u => s" $u") + r.error.fold("")(e => s"（$e）") + s" recordingId=${r.id}"
   }
 
@@ -230,8 +236,7 @@ final class McpRoutes(api: HttpRoutes[IO], sessions: SessionAuth, publicUrl: Str
       readOnly = true
     ) {
       (c, a) =>
-        val room = opt(a, "room").filter(_.nonEmpty).map(r => RoomCode.parse(r).toRight(s"会議室のコード・URL が正しくありません: $r"))
-        lift(room.sequence).andThen { r =>
+        lift(optCode(a)).andThen { r =>
           val u = path("api", "meetings").withQueryParam("limit", a.get[Int]("limit").getOrElse(20).toString)
           c.call.as[List[MeetingDto]](Method.GET, r.fold(u)(u.withQueryParam("room", _)))
             .mapR(ms => if ms.isEmpty then "会議の履歴はありません" else ms.map(meetingLine(c, _)).mkString("\n"))
@@ -271,9 +276,8 @@ final class McpRoutes(api: HttpRoutes[IO], sessions: SessionAuth, publicUrl: Str
       readOnly = true
     ) {
       (c, a) =>
-        val room = opt(a, "room").filter(_.nonEmpty).map(r => RoomCode.parse(r).toRight(s"会議室のコード・URL が正しくありません: $r"))
-        val mid = opt(a, "meetingId").filter(_.nonEmpty).map(uuid)
-        lift((room.sequence, mid.sequence).tupled).andThen {
+        val mid = opt(a, "meetingId").filter(_.nonEmpty).traverse(uuid)
+        lift((optCode(a), mid).tupled).andThen {
           (r, m) =>
             {
               val u0 = path("api", "recordings").withQueryParam("limit", a.get[Int]("limit").getOrElse(20).toString)

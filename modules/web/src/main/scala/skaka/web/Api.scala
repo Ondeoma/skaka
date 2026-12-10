@@ -43,6 +43,7 @@ object Api extends sbirds.web.ApiBase {
   def room(code: String): Future[RoomDto] = get[RoomDto](s"/api/rooms/${enc(code)}")
   def createRoom(r: RoomReq): Future[RoomDto] = post[RoomDto]("/api/rooms", r.asJson)
   def updateRoom(code: String, r: RoomReq): Future[RoomDto] = put[RoomDto](s"/api/rooms/${enc(code)}", r.asJson)
+  def regenerateRoomCode(code: String): Future[RoomDto] = post[RoomDto](s"/api/rooms/${enc(code)}/code")
   def deleteRoom(code: String): Future[Unit] = delete(s"/api/rooms/${enc(code)}")
   def forgetRoom(code: String): Future[Unit] = delete(s"/api/rooms/${enc(code)}/recent")
 
@@ -62,6 +63,7 @@ object Api extends sbirds.web.ApiBase {
     get[List[MeetingDto]]("/api/meetings?limit=50" + room.fold("")(r => "&room=" + enc(r)) +
       before.fold("")(b => "&before=" + enc(b)))
   def meeting(id: UUID): Future[MeetingDetailDto] = get[MeetingDetailDto](s"/api/meetings/$id")
+  def meetingOutputs(id: UUID): Future[MeetingOutputsDto] = get[MeetingOutputsDto](s"/api/meetings/$id/outputs")
 
   // ---------------------------------------------------------------- skuaka（カレンダー）
 
@@ -93,9 +95,12 @@ object Api extends sbirds.web.ApiBase {
   private def putBlob(url: String,
                       data: dom.Blob,
                       contentType: String,
-                      method: dom.HttpMethod = dom.HttpMethod.PUT): Future[Option[Json]] = {
+                      method: dom.HttpMethod = dom.HttpMethod.PUT,
+                      extra: Map[String, String] = Map.empty): Future[Option[Json]] = {
     val i = init(method)
-    i.headers = js.Dictionary[String]("X-Skaka" -> "1", "Content-Type" -> contentType)
+    i.headers = js.Dictionary[String](
+      (Map("X-Skaka" -> "1", "Content-Type" -> contentType) ++ extra).toSeq*
+    )
     i.body = data
     dom.fetch(url, i).toFuture.recover { case e => throw ApiError(0, e.getMessage) }.flatMap { res =>
       if (res.ok) res.text().toFuture.map(t => if (t.isEmpty) None else parse(t).toOption)
@@ -112,13 +117,17 @@ object Api extends sbirds.web.ApiBase {
   def putChunk(id: UUID, seq: Int, data: dom.Blob): Future[Unit] =
     putBlob(s"/api/recordings/$id/chunks/$seq", data, "application/octet-stream").map(_ => ())
 
-  /** 文字起こしの音声を送る（key は切符と一緒に受け取った鍵、agoMs は話し始めてからの時間）. 文字にできなければ None. */
+  /**
+   * 文字起こしの音声を送る（key は切符と一緒に受け取った鍵. URL に載せず X-Speech-Key の見出しで送る. agoMs は話し始めてからの時間）.
+   * 文字にできなければ None.
+   */
   def speech(key: String, agoMs: Long, wav: dom.Blob): Future[Option[TranscriptLine]] =
     putBlob(
-      s"/api/speech/${enc(key)}?ago=$agoMs",
+      s"/api/speech?ago=$agoMs",
       wav,
       "audio/wav",
-      dom.HttpMethod.POST
+      dom.HttpMethod.POST,
+      Map("X-Speech-Key" -> key)
     ).map(_.flatMap(_.as[TranscriptLine].toOption))
 
   // skakapo（議事録・要約）

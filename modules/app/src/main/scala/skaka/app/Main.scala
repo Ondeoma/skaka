@@ -66,6 +66,7 @@ object Main extends IOApp.Simple {
         )(sbirds.observe.Log.println("[skaka] WARNING: OIDC が未設定です。開発用のログイン（DEV_LOGIN）を使います。本番では使わないでください")))
         box <- Resource.eval(cfg.secretKey match {
           case Some(k) => IO.pure(new SecretBox(k))
+          // 開発用のログインのときだけ（Config で、それ以外は必須にしている）
           case None => sbirds.observe.Log.println(
               "[skaka] WARNING: SECRET_KEY が未設定です。skuaka・skawau・skakapo のトークンは再起動すると読めなくなります"
             ) *>
@@ -80,7 +81,7 @@ object Main extends IOApp.Simple {
         pushStore = new sbirds.push.PushStore(xa)
         push <- Resource.eval(sbirds.push.PushService.create(pushStore, http, cfg.api.publicUrl, "skaka"))
         notices = Notices(push, users, links, skuaka, box)
-        hub <- Hub.resource(rooms, meetings, notices, transcription = cfg.whisper.isDefined)
+        hub <- Hub.resource(rooms, meetings, notices, cfg.api.ice, cfg.whisper.isDefined, users.activeIds)
         // 文字起こし（自前の Whisper）. 音声を送ってから文字が返るまで待つ（長い音声でも切れないよう長めに）
         // 使い回す接続は短めに捨てる（Whisper のサーバーが先に切っていると送れないため）
         sttHttp <- EmberClientBuilder.default[IO].withTimeout(
@@ -95,7 +96,15 @@ object Main extends IOApp.Simple {
         sklinks = new SkawauStore(xa)
         // skawau にファイルを置く（録画・議事録）
         skFiles =
-          cfg.skawau.map(c => new SkawauFiles(new SkawauClient(c, http, upload), sklinks, box, recs.participantEmails))
+          cfg.skawau.map(c =>
+            new SkawauFiles(
+              new SkawauClient(c, http, upload),
+              sklinks,
+              box,
+              recs.participantEmails,
+              uid => users.find(uid).map(_.fold(Zones.Default)(u => Zones.of(u.timezone)))
+            )
+          )
         recorder <- skFiles.traverse(f => Recorder.resource(recs, sklinks, f, hub, notices))
         // 議事録（skakapo）. 利用者の skakapo の API トークンで依頼を作る
         minutes <- cfg.skakapo.traverse { c =>
