@@ -63,8 +63,9 @@ final class RecordingStore(xa: Transactor[IO]) extends TxStore(xa) {
 
   /** 会議に参加した、ログインしているメンバーのメールアドレス（録画した人を除く. skawau で共有する相手）. */
   def participantEmails(meetingId: UUID, except: UUID): IO[List[String]] = tx(
-    sql"""select distinct u.email from meeting_participant p join app_user u on u.id = p.user_id
-          where p.meeting_id = $meetingId and u.id <> $except and u.email is not null and not u.disabled""".query[
+    (fr"""select distinct u.email from meeting_participant p join app_user u on u.id = p.user_id
+          where p.meeting_id = $meetingId and u.id <> $except and u.email is not null and""" ++
+      UserCols.usable("u")).query[
       String
     ].to[List]
   )

@@ -116,7 +116,7 @@ Docker: `scripts/dist.sh` のあと `docker build -f deploy/docker/app.Dockerfil
 |---|---|
 | `DATABASE_URL` / `DATABASE_USER` / `DATABASE_PASSWORD` | PostgreSQL（`jdbc:postgresql://…`） |
 | `PUBLIC_URL` | 公開 URL（`https://` なら Cookie に Secure が付く. 会議室の URL にも使う） |
-| `OIDC_ISSUER` / `OIDC_CLIENT_ID` / `OIDC_CLIENT_SECRET` | OIDC. IdP には Redirect URI `${PUBLIC_URL}/auth/callback`、ログアウト後の戻り先 `${PUBLIC_URL}/` を登録する |
+| `OIDC_ISSUER` / `OIDC_CLIENT_ID` / `OIDC_CLIENT_SECRET` | OIDC. IdP には Redirect URI `${PUBLIC_URL}/auth/callback`、ログアウト後の戻り先 `${PUBLIC_URL}/` を登録する. sruru では、アプリの設定に `user_update_uri = ${PUBLIC_URL}/auth/user-events` も登録する（sruru で使えなくなった人を skaka でも止める: 画面のセッションを消し、API トークン・MCP を断り、会議・待機室の接続を切る. sruru で戻すと自動で戻る. 1 日 1 回の照らし合わせもある） |
 | `OIDC_SCOPES` | 要求するスコープ（既定 `openid profile email`） |
 | `OIDC_GROUPS_CLAIM` / `OIDC_ALLOWED_GROUPS` | 所属グループのクレーム名（既定 `groups`）と、ログインを許すグループ（カンマ区切り. 未設定ならだれでも） |
 | `SESSION_DAYS` | ログインの有効日数（既定 14） |

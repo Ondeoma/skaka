@@ -121,11 +121,22 @@ final class Hub private (cell: AtomicCell[IO, Hub.State],
       now <- IO.realTimeInstant
       quiet <- seen.get.map(_.collect { case (p, t) if t.plusMillis(silent.toMillis).isBefore(now) => p }.toList)
       _ <- quiet.traverse_(kick(_, ErrorCode.PeerUnresponsive.message))
-      s <- cell.get
-      members = s.lives.values.flatMap(l => l.peers ++ l.waiting).flatMap(p => p.userId.map(p.id -> _)).toList
+      members <- cell.get.map(userPeers)
       ok <- if members.isEmpty then IO.pure(Set.empty[UUID]) else active(members.map(_._2).toSet)
       _ <- members.filterNot((_, u) => ok(u)).traverse_((p, _) => kick(p, ErrorCode.UserDisabled.message))
     } yield ()
+
+  /** その利用者たちの会議の接続（入っている人・待機室の人）を今すぐ切る（IdP で止めたとき. reap を待たない）. */
+  def kickUsers(ids: Set[UUID]): IO[Unit] =
+    if ids.isEmpty then IO.unit
+    else
+      cell.get.flatMap(s =>
+        userPeers(s).filter((_, u) => ids(u)).traverse_((p, _) => kick(p, ErrorCode.UserDisabled.message))
+      )
+
+  /** ログインした人の接続（接続の ID, 利用者の ID）. ゲストは除く. */
+  private def userPeers(s: State): List[(String, UUID)] =
+    s.lives.values.flatMap(l => l.peers ++ l.waiting).flatMap(p => p.userId.map(p.id -> _)).toList
 
   private def kick(peer: String, reason: String): IO[Unit] =
     run(s => (s, List(Effect.Send(peer, ServerMsg.Closed(reason)), Effect.Disconnect(peer)))) *> disconnect(peer)

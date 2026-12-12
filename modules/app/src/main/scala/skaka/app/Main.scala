@@ -13,7 +13,7 @@ import sbirds.auth.{Crypto, IdpDirectory, OidcClient, OidcConfig}
 import skaka.auth.SecretBox
 import skaka.db.*
 import sbirds.observe.{HttpClientTelemetry, HttpTelemetry, Metrics, RumRoutes, Telemetry}
-import sbirds.http.{Errors, Health, Spa}
+import sbirds.http.{Errors, Health, Spa, UserEventRoutes, UserReconciler}
 import skaka.core.ErrorCode
 
 import scala.concurrent.duration.*
@@ -127,26 +127,32 @@ object Main extends IOApp.Simple {
           case Left(e) => Errors.report(ErrorCode.OidcDiscoveryFailed, e.getMessage)
         }))
         // 定期処理を複数台のうち1ノードだけで動かすリース（ノードの名前は NODE_ID か、ホスト名と乱数）
-        _ <- purgeLoop(users, new JobLock(xa, sbirds.http.Env.nodeId)).background
-        app = health(xa) <+> ApiRoutes(ApiRoutes.Deps(
-          oidc,
-          users,
-          rooms,
-          meetings,
-          links,
-          hub,
-          skuaka,
-          box,
-          sess,
-          cfg.api,
-          recs,
-          sklinks,
-          new OAuthStore(xa),
-          new IdpDirectory(http, cfg.oidc),
-          recorder,
-          stt,
-          minutes
-        )) <+> RumRoutes.routes <+> new PushRoutes(pushStore, push, sess).routes
+        lock = new JobLock(xa, sbirds.http.Env.nodeId)
+        _ <- purgeLoop(users, lock).background
+        // IdP（sruru）で使えなくなった利用者を止める（知らせの受け口と、1 日 1 回の照らし合わせ. OIDC を使うときだけ）
+        idpEvents = new IdpUserEvents(users, hub)
+        directory = new IdpDirectory(http, cfg.oidc)
+        _ <- UserReconciler.optional(oidc, http, lock, idpEvents)(users.oidcSubs).background
+        app = health(xa) <+> UserEventRoutes.optional(oidc, idpEvents) <+>
+          ApiRoutes(ApiRoutes.Deps(
+            oidc,
+            users,
+            rooms,
+            meetings,
+            links,
+            hub,
+            skuaka,
+            box,
+            sess,
+            cfg.api,
+            recs,
+            sklinks,
+            new OAuthStore(xa),
+            directory,
+            recorder,
+            stt,
+            minutes
+          )) <+> RumRoutes.routes <+> new PushRoutes(pushStore, push, sess).routes
         // ログイン・OAuth の認可は IP ごとに回数を制限する（本文の上限・ヘッダーの内側）
         limited = RateLimit(app, cfg.api.rateLimit)
         all = Guard(cfg.staticDir.fold(limited)(d => limited <+> spa(d, sess.appNames)))

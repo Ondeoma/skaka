@@ -2,6 +2,7 @@ package skaka.api
 
 import sbirds.db.*
 import cats.effect.*
+import doobie.implicits.*
 import cats.syntax.all.*
 import io.circe.Json
 import io.circe.syntax.*
@@ -1012,6 +1013,161 @@ class FlowSpec extends munit.CatsEffectSuite {
       lv <- call(a, Method.GET, s"/api/rooms/${r.code}/live").flatMap(json[LiveDto])
       _ = assertEquals(lv.peers, Nil)
     } yield ()
+  }
+
+  // ---------------------------------------------------------------- IdP（sruru）で使えなくなった利用者を止める
+
+  /** 本物の DB の利用者の表と、テストのハブで動く IdpUserEvents. */
+  private def withIdp[A](f: (UserStore, IdpUserEvents) => IO[A]): IO[A] =
+    Database.transactor(dbCfg).use { xa =>
+      val users = new UserStore(xa)
+      f(users, new IdpUserEvents(users, fixture().hub))
+    }
+
+  private def subOf(users: UserStore, cookie: String): IO[String] =
+    call(cookie, Method.GET, "/api/me").flatMap(json[MeDto]).flatMap(m => users.find(m.id)).map(_.get.sub)
+
+  private def token(cookie: String): IO[String] =
+    call(cookie, Method.POST, "/api/tokens", ApiTokenReq("t", TokenScope.Write, None).asJson).flatMap(
+      json[ApiTokenCreated]
+    ).map(_.token)
+
+  private def status(t: String): IO[Status] = call(t, Method.GET, "/api/me").map(_.status)
+
+  test("IdP で止める: セッションが消え、トークンも断り、会議の接続（入っている・待機室）を今すぐ切る. 戻すとトークンが使える") {
+    withIdp { (users, h) =>
+      for {
+        a <- login("止める 主催", "idp-host@example.com")
+        b <- login("止める 参加", "idp-member@example.com")
+        tb <- token(b)
+        sub <- subOf(users, b)
+        bid <- call(b, Method.GET, "/api/me").flatMap(json[MeDto]).map(_.id)
+        open <- call(a, Method.POST, "/api/rooms", RoomReq("止める部屋").asJson).flatMap(json[RoomDto])
+        lobby <- call(a, Method.POST, "/api/rooms", RoomReq("止める待機", lobby = true).asJson).flatMap(json[RoomDto])
+        ca <- join(Some(a), lobby.code).flatMap(j => connect(j.ticket))
+        _ <- ca.await { case _: ServerMsg.Welcome => () }
+        cb1 <- join(Some(b), open.code).flatMap(j => connect(j.ticket))
+        _ <- cb1.await { case _: ServerMsg.Welcome => () }
+        cb2 <- join(Some(b), lobby.code).flatMap(j => connect(j.ticket))
+        _ <- cb2.await { case ServerMsg.Waiting(_) => () }
+        _ <- h.revoked(sub, "disabled")
+        r1 <- cb1.closed
+        r2 <- cb2.closed
+        _ = assert(r1.contains("無効") && r2.contains("無効"), s"$r1 / $r2")
+        _ <- status(b).map(assertEquals(_, Status.Unauthorized, "画面のセッションは消える"))
+        _ <- status(tb).map(assertEquals(_, Status.Unauthorized, "トークンは断る"))
+        _ <- users.activeIds(Set(bid)).map(ids => assertEquals(ids, Set.empty[UUID], "見回りでも切る"))
+        // 何度呼ばれても同じ. 戻すとトークンはそのまま使える
+        _ <- h.revoked(sub, "deleted")
+        _ <- h.restored(sub) *> h.restored(sub)
+        _ <- status(tb).map(assertEquals(_, Status.Ok))
+        _ <- status(b).map(assertEquals(_, Status.Unauthorized, "消したセッションは戻らない"))
+        // 管理者が無効にした人は、IdP で戻しても無効のまま
+        _ <- Database.transactor(dbCfg).use(xa =>
+          sql"update app_user set disabled = true where sub = $sub".update.run.transact(xa)
+        )
+        _ <- h.revoked(sub, "disabled") *> h.restored(sub)
+        _ <- status(tb).map(assertEquals(_, Status.Unauthorized))
+        _ <- Database.transactor(dbCfg).use(xa =>
+          sql"update app_user set disabled = false where sub = $sub".update.run.transact(xa)
+        )
+        // 知らない sub は何もしない
+        _ <- h.revoked("unknown-sub", "deleted") *> h.restored("unknown-sub")
+        _ <- fixture().hub.disconnect(ca.id)
+      } yield ()
+    }
+  }
+
+  test("IdP で止めた人も、OIDC でログインし直すと戻る") {
+    withIdp { (users, h) =>
+      for {
+        b <- login("戻る 人", "idp-back@example.com")
+        tb <- token(b)
+        sub <- subOf(users, b)
+        _ <- h.revoked(sub, "access_removed")
+        _ <- status(tb).map(assertEquals(_, Status.Unauthorized))
+        b2 <- login("戻る 人", "idp-back@example.com")
+        _ <- subOf(users, b2).map(assertEquals(_, sub))
+        _ <- status(tb).map(assertEquals(_, Status.Ok))
+      } yield ()
+    }
+  }
+
+  test("IdP で止めた人は、招待の候補・メールでの照会に出ない（戻すと出る）") {
+    withIdp { (users, h) =>
+      def shown(in: Boolean) =
+        for {
+          found <- users.search("候補 人", 20)
+          byEmail <- users.idsByEmail(List("idp-candidate@example.com"))
+        } yield {
+          assertEquals(found.exists(_.name == "候補 人"), in, "招待する人の候補")
+          assertEquals(byEmail.nonEmpty, in, "予定に招待された人の照会")
+        }
+      for {
+        b <- login("候補 人", "idp-candidate@example.com")
+        sub <- subOf(users, b)
+        _ <- shown(true)
+        _ <- h.revoked(sub, "disabled")
+        _ <- shown(false)
+        _ <- h.restored(sub)
+        _ <- shown(true)
+      } yield ()
+    }
+  }
+
+  test("/auth/user-events: 偽の JWT は 401、本文が無ければ 400、確かめた知らせで止める・戻す") {
+    withIdp { (users, h) =>
+      val form = (t: String) =>
+        Request[IO](Method.POST, uri"/auth/user-events").withEntity(UrlForm("user_update_token" -> t))
+      for {
+        oidc <- OidcClient.create(
+          OidcConfig(issuer, "skaka", "skaka-test-secret-0123456789", "http://localhost:8096/auth/callback"),
+          Client.fromHttpApp(HttpApp.notFound[IO])
+        )
+        real = sbirds.http.UserEventRoutes(oidc, h).orNotFound
+        _ <- real.run(form("abc.def.ghi")).map(r => assertEquals(r.status, Status.Unauthorized))
+        _ <- real.run(Request[IO](Method.POST, uri"/auth/user-events").withEntity(UrlForm()))
+          .map(r => assertEquals(r.status, Status.BadRequest))
+        b <- login("知らせ 人", "idp-event@example.com")
+        tb <- token(b)
+        sub <- subOf(users, b)
+        stub = (ev: sbirds.auth.UserEvent) =>
+          sbirds.http.UserEventRoutes.of(_ => IO.pure(Right(ev)), h).orNotFound
+        _ <- stub(sbirds.auth.UserEvent.Revoked(sub, "consent_revoked")).run(form("x"))
+          .map(r => assertEquals(r.status, Status.NoContent))
+        _ <- status(tb).map(assertEquals(_, Status.Unauthorized))
+        _ <- stub(sbirds.auth.UserEvent.Updated(sub, Json.obj())).run(form("x"))
+          .map(r => assertEquals(r.status, Status.NoContent))
+        _ <- status(tb).map(assertEquals(_, Status.Ok))
+      } yield ()
+    }
+  }
+
+  test("1 日 1 回の照らし合わせ: revoked の人を止め、active で戻す") {
+    def directory(answer: String => Json) = new sbirds.auth.IdpDirectory(
+      Client.fromHttpApp(HttpRoutes.of[IO] {
+        case req @ POST -> Root / "api" / "directory" / "status" =>
+          req.as[Json].flatMap(j =>
+            Ok(Json.obj("users" -> Json.fromValues(j.hcursor.get[List[String]]("subs").getOrElse(Nil).map(answer))))
+          )
+      }.orNotFound),
+      Some(OidcConfig(issuer, "skaka", "skaka-test-secret-0123456789", "http://localhost:8096/auth/callback"))
+    )
+    withIdp { (users, h) =>
+      for {
+        b <- login("照合 人", "idp-reconcile@example.com")
+        tb <- token(b)
+        sub <- subOf(users, b)
+        _ <- users.oidcSubs.map(s => assert(s.contains(sub)))
+        revoke = directory(s => Json.obj("sub" -> s.asJson, "status" -> "revoked".asJson, "reason" -> "deleted".asJson))
+        r <- new sbirds.http.UserReconciler(revoke, IO.pure(List(sub)), h).runOnce
+        _ = assertEquals(r.revoked, 1)
+        _ <- status(tb).map(assertEquals(_, Status.Unauthorized))
+        active = directory(s => Json.obj("sub" -> s.asJson, "status" -> "active".asJson))
+        _ <- new sbirds.http.UserReconciler(active, IO.pure(List(sub)), h).runOnce
+        _ <- status(tb).map(assertEquals(_, Status.Ok))
+      } yield ()
+    }
   }
 }
 
