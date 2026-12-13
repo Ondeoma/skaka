@@ -8,6 +8,7 @@ import io.circe.Json
 import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.client.Client
+import sbirds.http.SecretRewrap
 import skaka.auth.SecretBox
 import skaka.db.*
 import skaka.shared.*
@@ -50,7 +51,10 @@ final class TokenLinks(api: Option[TokenApi],
             verify(c, token).flatMap {
               case Left(m) => err(ErrorCode.LinkTokenInvalid, m)
               case Right((name, write)) =>
-                links.set(u.id, TokenLink(box.seal(token), token.take(c.tokenPrefix.length + 6), name, write)) *>
+                links.set(
+                  u.id,
+                  TokenLink(box.seal(token, links.table, u.id), token.take(c.tokenPrefix.length + 6), name, write)
+                ) *>
                   dto(u).flatMap(Ok(_))
             }
         }
@@ -79,7 +83,7 @@ final class TokenLinks(api: Option[TokenApi],
           case None =>
             Left(AppError(ErrorCode.LinkNotLinked, s"$service と連携していません。設定の画面で $service の API トークンを登録してください"))
           case Some(l) =>
-            box.open(l.tokenEnc).map(t => (c, t, l))
+            box.open(l.tokenEnc, links.table, userId).map(t => (c, t, l))
               .toRight(AppError(
                 ErrorCode.LinkTokenUnreadable,
                 s"$service の API トークンを読めません（サーバーの SECRET_KEY が変わりました）。設定の画面で登録し直してください"
@@ -122,4 +126,11 @@ final class TokenLinks(api: Option[TokenApi],
       TokenLinkDto(api.isDefined, api.map(_.base), l.isDefined, l.map(_.account), l.map(_.prefix), l.exists(_.canWrite))
     )
 
+}
+
+object TokenLinks {
+
+  /** 連携のトークンの列（skuaka・skakapo・skawau. bytea）. 起動のときに lib の SecretRewrap で今の鍵の v2 に書き直す. */
+  val columns: List[SecretRewrap.Column] =
+    SecretBox.Tables.map(SecretRewrap.Column(_, "token_enc", List("user_id"), bytes = true))
 }

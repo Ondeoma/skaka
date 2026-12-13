@@ -45,8 +45,9 @@ object Config {
         case (None, None, None) if devLogin => Right(None)
         case _ => Left("OIDC_ISSUER・OIDC_CLIENT_ID・OIDC_CLIENT_SECRET を設定してください（開発中は DEV_LOGIN=true で省略できます）")
       }
-      // 連携のトークンを暗号化する鍵. 無いと再起動で読めなくなるので、開発用のログインのとき以外は必須
-      secretKey <- if devLogin then Right(opt("SECRET_KEY")) else required("SECRET_KEY").map(Some(_))
+      // 連携のトークンを暗号化する鍵（32 文字以上）. 無いと再起動で読めなくなるので、開発用のログインのとき以外は必須
+      secretKey <- (if devLogin then Right(opt("SECRET_KEY")) else required("SECRET_KEY").map(Some(_)))
+        .flatMap(_.traverse(sbirds.auth.SecretBox.checkSecret(_, "SECRET_KEY")))
       skawau <- (opt("SKAWAU_URL"), opt("SKAWAU_CLIENT_ID"), opt("SKAWAU_CLIENT_SECRET")) match {
         case (Some(u), Some(id), Some(sec)) =>
           // 録画中の一時ファイルの置き場所. 本番では OS の一時ディレクトリ（ほかの利用者も書ける）を使わない
@@ -86,6 +87,7 @@ object Config {
       staticDir = opt("STATIC_DIR"),
       skuakaUrl = opt("SKUAKA_URL").map(_.stripSuffix("/")),
       secretKey = secretKey,
+      secretKeyPrevious = sbirds.auth.SecretBox.previous(opt("SECRET_KEY_PREVIOUS")),
       skawau = skawau,
       whisper = opt("WHISPER_URL").map(u =>
         WhisperConfig(

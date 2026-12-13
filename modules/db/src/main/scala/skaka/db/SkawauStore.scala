@@ -13,6 +13,9 @@ import java.util.UUID
 /** skawau（ファイル共有）との連携: 暗号化したトークンと、許可の画面から戻るまでの状態. */
 final class SkawauStore(xa: Transactor[IO]) extends TxStore(xa) {
 
+  /** トークンの表（暗号化の文脈に使う）. */
+  val table: String = "skawau_link"
+
   def token(userId: UUID): IO[Option[(Array[Byte], Instant)]] =
     tx(sql"select token_enc, created_at from skawau_link where user_id = $userId".query[(Array[Byte], Instant)].option)
 

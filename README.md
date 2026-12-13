@@ -123,7 +123,8 @@ Docker: `scripts/dist.sh` のあと `docker build -f deploy/docker/app.Dockerfil
 | `ICE_SERVERS` | WebRTC の STUN・TURN（JSON. 既定 `[{"urls":["stun:stun.l.google.com:19302"]}]`. 既定のままだと参加者の IP が Google の公開 STUN に届くので、社内の STUN があれば指定する） |
 | `TURN_URLS` / `TURN_SECRET` / `TURN_TTL_HOURS` | TURN サーバー（coturn の `use-auth-secret`）. 入室が決まった参加者ごとに一時的な認証情報を作る（既定 12 時間有効. ゲストは 3 時間まで. 待機室の人には渡さない） |
 | `SKUAKA_URL` | 連携する skuaka の URL（未設定なら連携の機能を出さない） |
-| `SECRET_KEY` | skuaka・skawau・skakapo のトークンを DB に暗号化して保存する鍵（必須. 開発用のログインのときだけ省ける. 変えると連携し直しが必要） |
+| `SECRET_KEY` | skuaka・skawau・skakapo のトークンを DB に暗号化して保存する鍵（32 文字以上の乱数. 必須. 開発用のログインのときだけ省ける. 入れ替えるときは前の値を `SECRET_KEY_PREVIOUS` に入れる） |
+| `SECRET_KEY_PREVIOUS` | 前の `SECRET_KEY`（カンマ区切りで複数可）。`SECRET_KEY` を入れ替えるときだけ入れる。起動のときに保存したトークンを今の鍵に書き直す（ログの `[secret-rewrap]`）ので、済んだら外す |
 | `SKAWAU_URL` / `SKAWAU_CLIENT_ID` / `SKAWAU_CLIENT_SECRET` | 録画の保存先の skawau（3つとも設定したときだけ録画できる）. skawau の `OAUTH_CLIENTS` に、同じ id・secret と `redirectUri` = `${PUBLIC_URL}/api/integrations/skawau/callback`、`scopes` = `["read","write"]` を登録する |
 | `SKAWAU_INTERNAL_URL` | このサーバーから見た skawau の URL（既定は `SKAWAU_URL`） |
 | `RECORDING_DIR` | 録画中の一時ファイルを置くディレクトリ（skawau と連携するときは必須. 開発用のログインのときだけ省けて、OS の一時ディレクトリの `skaka-recordings`. 1時間でおよそ 0.5〜1GB. 保存できなかった録画は 7 日で消す. 空きが 1 録画の上限より少ないと録画を始めない） |

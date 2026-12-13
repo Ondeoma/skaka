@@ -69,7 +69,7 @@ final class SkawauRoutes(d: ApiRoutes.Deps) extends RouteSupport {
             param(req, "code").fold(done(back, "error")) { code =>
               c.exchange(code, callback, verifier).flatMap {
                 case Right((token, scopes)) if scopes.contains("write") =>
-                  links.saveToken(u.id, box.seal(token)) *> done(back, "connected")
+                  links.saveToken(u.id, box.seal(token, links.table, u.id)) *> done(back, "connected")
                 // 書き込みを許されていない（skawau の OAUTH_CLIENTS の scopes に write がない）
                 case Right((token, _)) => c.revoke(token) *> done(back, "readonly")
                 case Left(e) => sbirds.http.Errors.report(ErrorCode.SkawauTokenExchangeFailed, e.toString) *>
@@ -83,7 +83,8 @@ final class SkawauRoutes(d: ApiRoutes.Deps) extends RouteSupport {
   private def deleteIntegrationsSkawauConnection(req: Request[IO]): IO[Response[IO]] =
     interactive(req)(u =>
       withClient { c =>
-        links.token(u.id).flatMap(_.flatMap(t => box.open(t._1)).traverse_(c.revoke)) *> links.deleteToken(u.id) *>
+        links.token(u.id).flatMap(_.flatMap(t => box.open(t._1, links.table, u.id)).traverse_(c.revoke)) *>
+          links.deleteToken(u.id) *>
           NoContent()
       }
     )

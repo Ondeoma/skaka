@@ -41,7 +41,12 @@ final class SkawauFiles(val client: SkawauClient,
   /** 利用者の skawau のトークン. */
   def token(userId: UUID): Res[String] =
     EitherT.fromOptionF(links.token(userId), "skawau と連携していません。設定の画面で連携してから、もう一度保存してください")
-      .flatMap(enc => EitherT.fromOption[IO](box.open(enc._1), "skawau のトークンを読めません（SECRET_KEY が変わりました）。連携し直してください"))
+      .flatMap(enc =>
+        EitherT.fromOption[IO](
+          box.open(enc._1, links.table, userId),
+          "skawau のトークンを読めません（SECRET_KEY が変わりました）。連携し直してください"
+        )
+      )
 
   /** 自分のルートの下の folder（なければ作る）に置く（同じ名前があれば名前を変える）. 置いたファイルの ID. */
   def put(token: String,

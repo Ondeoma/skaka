@@ -10,7 +10,7 @@ import doobie.postgres.implicits.*
 import java.util.UUID
 
 /** API トークンでの連携（table は skuaka_link・skakapo_link. 同じ形の表）. */
-final class LinkStore(xa: Transactor[IO], table: String = "skuaka_link") extends TxStore(xa) {
+final class LinkStore(xa: Transactor[IO], val table: String = "skuaka_link") extends TxStore(xa) {
   private val t = Fragment.const(table)
 
   def get(userId: UUID): IO[Option[TokenLink]] = tx((fr"select token_enc, prefix, account, can_write from" ++ t ++

@@ -81,15 +81,18 @@ object Notices {
                        box: SecretBox): IO[List[UUID]] = {
     val fromEvent = (skuaka, room.event).tupled.fold(IO.pure(List.empty[UUID])) {
       (c, ev) =>
-        links.get(room.ownerId).flatMap(_.flatMap(l => box.open(l.tokenEnc)).fold(IO.pure(List.empty[UUID])) { token =>
-          c.call(token, Method.GET, s"/api/events/${ev.eventId}").flatMap {
-            case Left(_) => IO.pure(Nil)
-            case Right(j) =>
-              val emails = j.hcursor.downField("attendees").as[List[io.circe.Json]].getOrElse(Nil).map(_.hcursor)
-                .filterNot(_.get[String]("response").contains("declined"))
-                .flatMap(_.downField("user").get[String]("email").toOption)
-              users.idsByEmail(emails)
-          }
+        links.get(
+          room.ownerId
+        ).flatMap(_.flatMap(l => box.open(l.tokenEnc, links.table, room.ownerId)).fold(IO.pure(List.empty[UUID])) {
+          token =>
+            c.call(token, Method.GET, s"/api/events/${ev.eventId}").flatMap {
+              case Left(_) => IO.pure(Nil)
+              case Right(j) =>
+                val emails = j.hcursor.downField("attendees").as[List[io.circe.Json]].getOrElse(Nil).map(_.hcursor)
+                  .filterNot(_.get[String]("response").contains("declined"))
+                  .flatMap(_.downField("user").get[String]("email").toOption)
+                users.idsByEmail(emails)
+            }
         })
     }
     fromEvent.map(room.ownerId :: _)

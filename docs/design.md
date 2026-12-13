@@ -86,7 +86,9 @@ skuaka と同じ（兄弟のシステムで揃えている）.
 ## skuaka（カレンダー）との連携
 
 - skaka から skuaka を使う向き: skuaka は OAuth の許可の画面（提供側）を持たないため、ユーザーが skuaka の **API トークン**を設定の画面に登録する.
-  トークンは `SECRET_KEY` から作った鍵で AES-256-GCM で暗号化して `skuaka_link` に保存する. 登録のときに `GET /api/me` で持ち主を確かめ、
+  トークンは `SECRET_KEY` から作った鍵で AES-256-GCM で暗号化して `skuaka_link` に保存する（sbirds-lib の `SecretBox` の v2 の文字列を bytea に入れる.
+  文脈は「表.token_enc:利用者の ID」で、別の利用者・表に写すと開けない. 前の形（IV + 暗号文の生のバイト列）・前の鍵（`SECRET_KEY_PREVIOUS`）の値は、
+  起動のときに lib の `SecretRewrap`（`bytes = true`）が今の鍵の v2 に書き直す. skakapo_link・skawau_link も同じ）. 登録のときに `GET /api/me` で持ち主を確かめ、
   `PATCH /api/me {}`（何も変えない更新）が通るかで読み書きのトークンか確かめる.
 - skuaka の REST API をそのトークンで呼ぶ（`SkuakaClient`）. skuaka が 401 を返したら「登録し直し」を促す.
 - 予定と会議室の結び付き: 予定の **場所** に会議室の URL（`${PUBLIC_URL}/r/{code}`）を入れる（招待された人の skuaka にもそのまま出る）.

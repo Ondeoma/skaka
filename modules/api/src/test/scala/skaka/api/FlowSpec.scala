@@ -3,6 +3,7 @@ package skaka.api
 import sbirds.db.*
 import cats.effect.*
 import doobie.implicits.*
+import doobie.postgres.implicits.*
 import cats.syntax.all.*
 import io.circe.Json
 import io.circe.syntax.*
@@ -57,6 +58,23 @@ class FlowSpec extends munit.CatsEffectSuite {
                        skakapo: FakeSkakapo)
 
   /** IdP・偽の skuaka・アプリ（ルート）を用意する. DB はまっさらにする. */
+  /** テストの SECRET_KEY（32 文字以上）. */
+  private val TestKey = "skaka-test-secret-key-0123456789-abcdef"
+
+  /** 前の形（12 バイトの IV + 暗号文の生のバイト列. 鍵は SHA-256(SECRET_KEY)、AAD なし）を作る（書き直しの確かめ用）. */
+  private def legacy(plain: String): Array[Byte] = {
+    val key = java.security.MessageDigest.getInstance("SHA-256").digest(TestKey.getBytes("UTF-8"))
+    val iv = new Array[Byte](12)
+    new java.security.SecureRandom().nextBytes(iv)
+    val c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+    c.init(
+      javax.crypto.Cipher.ENCRYPT_MODE,
+      new javax.crypto.spec.SecretKeySpec(key, "AES"),
+      new javax.crypto.spec.GCMParameterSpec(128, iv)
+    )
+    iv ++ c.doFinal(plain.getBytes("UTF-8"))
+  }
+
   private val fixture = ResourceSuiteLocalFixture(
     "app",
     for {
@@ -81,7 +99,7 @@ class FlowSpec extends munit.CatsEffectSuite {
       dir <- Resource.make(IO.blocking(java.nio.file.Files.createTempDirectory("skaka-rec")))(d =>
         IO.blocking { d.toFile.listFiles().foreach(_.delete()); d.toFile.delete() }.void
       )
-      box = new SecretBox("test-key")
+      box = new SecretBox(TestKey)
       recs = new RecordingStore(xa)
       links = new SkawauStore(xa)
       swc = Client.fromHttpApp(fsw.routes.orNotFound)
@@ -464,6 +482,13 @@ class FlowSpec extends munit.CatsEffectSuite {
       _ = assertEquals(bad.status, Status.BadRequest)
       ln <- call(a, Method.PUT, "/api/skuaka", TokenLinkReq(FakeSkuaka.Token).asJson).flatMap(json[TokenLinkDto])
       _ = assertEquals((ln.linked, ln.account, ln.canWrite), (true, Some("予定 太郎"), true))
+      // DB には v2 で入り、平文は残らない
+      enc <- Database.transactor(dbCfg).use(xa =>
+        sql"select k.token_enc from skuaka_link k join app_user u on u.id = k.user_id where u.email = 'plan@example.com'"
+          .query[Array[Byte]].unique.transact(xa)
+      )
+      _ = assert(new String(enc, "UTF-8").startsWith("v2:"))
+      _ = assert(!new String(enc, "UTF-8").contains(FakeSkuaka.Token))
       // 予定を立てる: skuaka に予定（場所に会議室の URL）. 招待はメールで skuaka の人を探す
       sc <- call(
         a,
@@ -1166,6 +1191,45 @@ class FlowSpec extends munit.CatsEffectSuite {
         active = directory(s => Json.obj("sub" -> s.asJson, "status" -> "active".asJson))
         _ <- new sbirds.http.UserReconciler(active, IO.pure(List(sub)), h).runOnce
         _ <- status(tb).map(assertEquals(_, Status.Ok))
+      } yield ()
+    }
+  }
+
+  test("連携のトークン: 前の形（IV + 暗号文の生のバイト列）は起動の書き直しで v2 になり、同じ値として読める. 別の利用者・表に写すと開けない") {
+    val box = new SecretBox(TestKey)
+    Database.transactor(dbCfg).use { xa =>
+      def enc(table: String, id: UUID): IO[Array[Byte]] =
+        (fr"select token_enc from" ++ doobie.Fragment.const(table) ++ fr"where user_id = $id").query[Array[Byte]].unique
+          .transact(xa)
+      for {
+        _ <- login("書き直し 花子", "rewrap-a@example.com")
+        _ <- login("書き直し 次郎", "rewrap-b@example.com")
+        ids <- sql"select id from app_user where email like 'rewrap-%@example.com' order by email".query[UUID].to[List]
+          .transact(xa)
+        (a, b) = (ids(0), ids(1))
+        _ <- sql"""insert into skuaka_link (user_id, token_enc, prefix, account, can_write)
+                   values ($a, ${legacy("skuaka_old_token")}, 'skuaka_old', '花子', true)""".update.run.transact(xa)
+        _ <- sql"insert into skawau_link (user_id, token_enc) values ($a, ${legacy("skawau_old_token")})".update.run
+          .transact(xa)
+        // 書き直す前も読める
+        before <- enc("skuaka_link", a)
+        _ = assertEquals(box.open(before, "skuaka_link", a), Some("skuaka_old_token"))
+        r <- TokenLinks.columns.traverse(sbirds.http.SecretRewrap.column(xa, box.lib, _))
+        _ = assertEquals((r.map(_.done).sum, r.map(_.failed).sum), (2, 0))
+        k <- enc("skuaka_link", a)
+        w <- enc("skawau_link", a)
+        prefix = box.lib.currentPrefix.getBytes(java.nio.charset.StandardCharsets.UTF_8)
+        _ = assert(k.startsWith(prefix) && w.startsWith(prefix))
+        _ = assertEquals(box.open(k, "skuaka_link", a), Some("skuaka_old_token"))
+        _ = assertEquals(box.open(w, "skawau_link", a), Some("skawau_old_token"))
+        // 別の利用者・別の表の文脈では開けない
+        _ = assertEquals(box.open(k, "skuaka_link", b), None)
+        _ = assertEquals(box.open(k, "skakapo_link", a), None)
+        // もう一度動かしても、書き直したものは対象にならない
+        again <- TokenLinks.columns.traverse(sbirds.http.SecretRewrap.column(xa, box.lib, _))
+        _ = assertEquals(again.map(r => r.done + r.failed).sum, 0)
+        _ <- sql"delete from skuaka_link where user_id = $a".update.run.transact(xa)
+        _ <- sql"delete from skawau_link where user_id = $a".update.run.transact(xa)
       } yield ()
     }
   }

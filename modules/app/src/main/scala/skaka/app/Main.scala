@@ -26,6 +26,7 @@ final case class AppConfig(port: Int,
                            staticDir: Option[String],
                            skuakaUrl: Option[String],
                            secretKey: Option[String],
+                           secretKeyPrevious: List[String],
                            skawau: Option[SkawauConfig],
                            whisper: Option[WhisperConfig] = None,
                            skakapo: Option[SkakapoConfig] = None)
@@ -65,7 +66,7 @@ object Main extends IOApp.Simple {
           oidc.isEmpty
         )(sbirds.observe.Log.println("[skaka] WARNING: OIDC が未設定です。開発用のログイン（DEV_LOGIN）を使います。本番では使わないでください")))
         box <- Resource.eval(cfg.secretKey match {
-          case Some(k) => IO.pure(new SecretBox(k))
+          case Some(k) => IO.pure(new SecretBox(k, cfg.secretKeyPrevious))
           // 開発用のログインのときだけ（Config で、それ以外は必須にしている）
           case None => sbirds.observe.Log.println(
               "[skaka] WARNING: SECRET_KEY が未設定です。skuaka・skawau・skakapo のトークンは再起動すると読めなくなります"
@@ -129,6 +130,9 @@ object Main extends IOApp.Simple {
         // 定期処理を複数台のうち1ノードだけで動かすリース（ノードの名前は NODE_ID か、ホスト名と乱数）
         lock = new JobLock(xa, sbirds.http.Env.nodeId)
         _ <- purgeLoop(users, lock).background
+        // 連携のトークンを今の鍵の v2 に書き直す（JobLock で 1 台だけ. SECRET_KEY が無い開発用の仮の鍵では、どれも開けないので動かさない）
+        _ <-
+          cfg.secretKey.traverse_(_ => sbirds.http.SecretRewrap.run(xa, lock, box.lib)(TokenLinks.columns)).background
         // IdP（sruru）で使えなくなった利用者を止める（知らせの受け口と、1 日 1 回の照らし合わせ. OIDC を使うときだけ）
         idpEvents = new IdpUserEvents(users, hub)
         directory = new IdpDirectory(http, cfg.oidc)
