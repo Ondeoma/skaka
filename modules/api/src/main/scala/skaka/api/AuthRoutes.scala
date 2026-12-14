@@ -84,7 +84,7 @@ final class AuthRoutes(d: ApiRoutes.Deps) extends RouteSupport {
       val id = AuthRoutes.verifiedEmailOnly(res)
       users.upsert(id.sub, id.name, id.email, id.picture).flatMap { u =>
         if u.disabled then page(ErrorCode.UserDisabled)
-        else AuthRoutes.this.loggedIn(u, Some(res.idToken)).flatMap(c => AuthRoutes.this.redirect(back, Some(c)))
+        else AuthRoutes.this.loggedIn(u, Some(res.sessionClaims)).flatMap(c => AuthRoutes.this.redirect(back, Some(c)))
       }
     }
   }
@@ -95,8 +95,8 @@ final class AuthRoutes(d: ApiRoutes.Deps) extends RouteSupport {
 
   private def postAuthLogout(req: Request[IO]): IO[Response[IO]] =
     screenOnly(req)(sessions.revoke(req).flatMap {
-      (idToken, c) =>
-        OidcLoginFlow.logoutRedirect(oidc, idToken, cfg.publicUrl + "/", fallback = "/login?loggedOut=1").flatMap {
+      c =>
+        OidcLoginFlow.logoutRedirect(oidc, cfg.publicUrl + "/", fallback = "/login?loggedOut=1").flatMap {
           to =>
             Ok(Json.obj("redirect" -> to.asJson)).map(_.addCookie(c))
         }
@@ -221,10 +221,10 @@ final class AuthRoutes(d: ApiRoutes.Deps) extends RouteSupport {
   private def me(u: User): IO[Response[IO]] = users.find(u.id).flatMap(x => Ok(x.getOrElse(u).me))
 
   /** ログインした人の会議室を用意してから、セッションを発行する. */
-  private def loggedIn(u: User, idToken: Option[String]): IO[ResponseCookie] =
-    rooms.ensurePersonal(u) *> sessions.issue(u, idToken)
+  private def loggedIn(u: User, claims: Option[String]): IO[ResponseCookie] =
+    rooms.ensurePersonal(u) *> sessions.issue(u, claims)
       .flatTap(_ =>
-        sbirds.observe.Metrics.count("skaka.logins", "via" -> (if idToken.isDefined then "oidc" else "dev"))
+        sbirds.observe.Metrics.count("skaka.logins", "via" -> (if claims.isDefined then "oidc" else "dev"))
       )
 
   /**

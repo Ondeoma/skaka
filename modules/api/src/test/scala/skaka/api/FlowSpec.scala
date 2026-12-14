@@ -264,9 +264,37 @@ class FlowSpec extends munit.CatsEffectSuite {
       _ = assert(RoomCode.valid(rs.head.code), rs.head.code)
       out <- call(t, Method.POST, "/auth/logout").flatMap(json[Json])
       url = out.hcursor.get[String]("redirect").getOrElse("")
-      _ = assert(url.startsWith(s"$issuer/logout?") && url.contains("id_token_hint="), url)
+      // ID トークンは持っていないので、id_token_hint は渡さず client_id で知らせる
+      _ = assert(url.startsWith(s"$issuer/logout?") && url.contains("client_id=skaka"), url)
+      _ = assert(!url.contains("id_token_hint"), url)
       gone <- call(t, Method.GET, "/api/me")
       _ = assertEquals(gone.status, Status.Unauthorized)
+    } yield ()
+  }
+
+  test("セッションには ID トークンを持たず、要る項目だけを持つ. 前の版が持った ID トークンからもアプリの一覧を読む") {
+    val stored = (t: String) =>
+      Database.transactor(dbCfg).use(xa =>
+        sql"select sso_claims from session where token_hash = ${sbirds.auth.Crypto.sha256(t)}".query[Option[String]]
+          .unique.transact(xa)
+      )
+    val b64 = (s: String) => java.util.Base64.getUrlEncoder.withoutPadding.encodeToString(s.getBytes("UTF-8"))
+    for {
+      t <- login("項目 花子", "hanako@example.com")
+      s <- stored(t)
+      keys = s.flatMap(io.circe.parser.parse(_).toOption).flatMap(_.asObject).map(_.keys.toSet).getOrElse(fail(s"$s"))
+      _ = assert(keys.subsetOf(sbirds.auth.AppNames.StoredClaims.toSet), keys)
+      _ = assert(Set("iss", "aud", "sub").subsetOf(keys), keys)
+      me <- call(t, Method.GET, "/api/me").flatMap(json[MeDto])
+      _ = assertEquals(me.appNames.get("_sso:iss"), Some(issuer))
+      // 前の版（ID トークンそのもの）の値
+      old = Json.obj("iss" -> issuer.asJson, "sub" -> "x".asJson, "sbirds_apps" -> Json.obj("stui" -> "チャット".asJson))
+      _ <- Database.transactor(dbCfg).use(xa =>
+        sql"""update session set sso_claims = ${b64("""{"alg":"none"}""") + "." + b64(old.noSpaces) + ".sig"}
+              where token_hash = ${sbirds.auth.Crypto.sha256(t)}""".update.run.transact(xa)
+      )
+      me2 <- call(t, Method.GET, "/api/me").flatMap(json[MeDto])
+      _ = assertEquals(me2.appNames.get("stui"), Some("チャット"))
     } yield ()
   }
 

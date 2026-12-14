@@ -7,6 +7,7 @@ skuaka と同じ（兄弟のシステムで揃えている）.
 - Authorization Code + PKCE（S256）+ nonce + state. ログイン途中の状態は DB の `login_state` に置き、15分・1回だけ使える.
 - ID トークンはトークンエンドポイントから受け取ったうえで **署名も検証する**（JWKS. `alg=none` は拒否）. `iss`・`aud`・`exp`・`nonce` を確かめる.
 - セッションはランダムな値の Cookie（HttpOnly・SameSite=Lax・https なら Secure）. DB にはその SHA-256 だけを保存する.
+  ID トークンそのものはセッションに持たず、アプリの一覧・アカウントの確かめに要る項目（iss・aud・sub・sbirds_*）だけを `sso_claims` に持つ. IdP からのログアウトには `id_token_hint` を渡さず `client_id` で知らせる.
 - CSRF: GET 以外の API は `X-Skaka` の見出しが必要（ほかのサイトのフォームからは付けられない）. ログインしていない人（ゲスト）の入室・ログアウト・開発用のログインの要求も同じ.
 - ログイン・連携のあとの戻り先は、同じサイトのパスだけ（`SafePath`. `//`・`\`・制御文字を含むものは断る）.
 - IdP が `email_verified: false` としたメールアドレスは使わない（録画の共有の相手をメールで探すため）.
