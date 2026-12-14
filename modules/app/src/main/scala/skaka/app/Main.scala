@@ -141,6 +141,8 @@ object Main extends IOApp.Simple {
         idpEvents = new IdpUserEvents(users, hub)
         directory = new IdpDirectory(http, cfg.oidc)
         _ <- UserReconciler.optional(oidc, http, lock, idpEvents)(users.oidcSubs).background
+        // 保存した skawau のトークンが、連携を始めた利用者のものかを確かめる（別のアカウントで許可されたものを消す）
+        _ <- skFiles.traverse_(f => SkawauRoutes.accountCheck(f.client, sklinks, box, lock)).background
         app = health(xa) <+> UserEventRoutes.optional(oidc, idpEvents) <+>
           ApiRoutes(ApiRoutes.Deps(
             oidc,

@@ -43,6 +43,11 @@ def recSpan(r: RecordingDto): String =
 def fileUrl(r: RecordingDto): String = r.fileUrl.getOrElse("")
 def stClass(r: RecordingDto): String = s"badge st-${r.status}"
 def sharedText(r: RecordingDto): String = if (r.shared > 0) s"・${r.shared}人と共有" else ""
+/** 失敗の文言（サーバーがエラーコードから決めたもの）とコード. 前の版が残した失敗にはコードが無い. */
+def errText(msg: Option[String], code: Option[String]): String = msg.getOrElse("") + code.fold("")(c => s"（$c）")
+def fileErrText(x: MinutesDto): String =
+  if (x.fileErrorCode.isDefined) errText(x.fileError, x.fileErrorCode)
+  else s"${AppNames.nameOf("skawau")} に保存できませんでした: ${x.fileError.getOrElse("")}"
 
 def m(s: State) = s.detail.mapC(_.map(_.meeting))
 def title(s: State) = m(s).mapC(_.fold("")(x => s"${x.roomName}（${Time.dateTime(x.startedAt)}〜${x.endedAt.fold("開催中")(Time.time)}）"))
@@ -105,8 +110,8 @@ def minutesFile(s: State): String = s"minutes-${day(s)}.md"
             <button v-if="x.mine" class="small ghost danger" @click="removeMinutes(s, x)">消す</button>
           </div>
           <p v-if='x.status == "running" && x.body.isEmpty' class="muted small"><span class="spin"></span> {{ AppNames.of("skakapo") }} が作っています…（数分かかることがあります）</p>
-          <p v-if="x.error.isDefined" class="error small">{{ x.error.getOrElse("") }}</p>
-          <p v-if="x.fileError.isDefined" class="error small">{{ AppNames.of("skawau") }} に保存できませんでした: {{ x.fileError.getOrElse("") }}
+          <p v-if="x.error.isDefined" class="error small">{{ errText(x.error, x.errorCode) }}</p>
+          <p v-if="x.fileError.isDefined" class="error small">{{ fileErrText(x) }}
             <button v-if="x.mine" class="small" @click="fileMinutes(s, x)">{{ AppNames.of("skawau") }} に保存</button></p>
           <div v-if="x.body.nonEmpty" class="md">{{ x.body }}</div>
         </div>
@@ -117,7 +122,7 @@ def minutesFile(s: State): String = s"minutes-${day(s)}.md"
           <div class="grow">
             <div><b>🎬 {{ r.title }}</b> <span :class="stClass(r)">{{ RecordingStatus.label(r.status) }}</span></div>
             <div class="muted small">{{ r.by }}・{{ recSpan(r) }}・{{ r.sizeText }}{{ sharedText(r) }}</div>
-            <div v-if="r.error.isDefined" class="error small">{{ r.error.getOrElse("") }}</div>
+            <div v-if="r.error.isDefined" class="error small">{{ errText(r.error, r.errorCode) }}</div>
           </div>
           <a v-if="r.fileUrl.isDefined" class="btn primary" :href="fileUrl(r)" target="_blank" rel="noopener">{{ AppNames.of("skawau") }} で開く</a>
           <button v-if='r.mine && r.status == "failed"' @click="retry(s, r)">もう一度保存</button>

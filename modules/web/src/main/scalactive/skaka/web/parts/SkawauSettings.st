@@ -13,6 +13,7 @@ def mounted(s: State): Unit = {
   Router.queryParam("skawau").v.foreach { r =>
     if (r == "connected") Toasts.show(s"${AppNames.nameOf("skawau")} と連携しました。会議の録画を ${AppNames.nameOf("skawau")} に保存できます")
     else if (r == "denied") Toasts.show(s"${AppNames.nameOf("skawau")} との連携を取りやめました")
+    else if (r == sbirds.shared.LinkResult.AccountMismatch) Toasts.show(sbirds.shared.LinkResult.accountMismatchMessage(AppNames.nameOf("skawau")), error = true)
     else if (r == "readonly") Toasts.show(s"${AppNames.nameOf("skawau")} が書き込みを許可していないため、連携できませんでした（${AppNames.nameOf("skawau")} の管理者に確認してください）", error = true)
     else Toasts.show(s"${AppNames.nameOf("skawau")} と連携できませんでした。もう一度試してください", error = true)
     Router.setQuery("skawau" -> None)

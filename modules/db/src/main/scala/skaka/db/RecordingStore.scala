@@ -6,6 +6,7 @@ import cats.syntax.all.*
 import doobie.*
 import doobie.implicits.*
 import doobie.postgres.implicits.*
+import skaka.core.ErrorCode
 import skaka.shared.*
 
 import java.time.Instant
@@ -48,15 +49,16 @@ final class RecordingStore(xa: Transactor[IO]) extends TxStore(xa) {
   /** 録り終えた（skawau へ送る前）. */
   def stopped(id: UUID, bytes: Long, durationMs: Option[Long], at: Instant): IO[Unit] = tx(
     sql"""update recording set status = 'saving', bytes = $bytes, duration_ms = coalesce($durationMs, duration_ms), ended_at = coalesce(ended_at, $at),
-          error = null where id = $id""".update.run.void
+          error = null, error_code = null where id = $id""".update.run.void
   )
 
   def saved(id: UUID, fileId: UUID, url: String, shared: Int): IO[Unit] = tx(
-    sql"""update recording set status = 'saved', file_id = $fileId, file_url = $url, shared = $shared, error = null where id = $id""".update.run.void
+    sql"""update recording set status = 'saved', file_id = $fileId, file_url = $url, shared = $shared, error = null, error_code = null where id = $id""".update.run.void
   )
 
-  def failed(id: UUID, error: String): IO[Unit] = tx(
-    sql"update recording set status = 'failed', error = ${error.take(500)} where id = $id".update.run.void
+  /** 保存できなかった（コードと、前の版が読む error の列には決まった文言）. */
+  def failed(id: UUID, code: sbirds.shared.ErrorCode): IO[Unit] = tx(
+    sql"update recording set status = 'failed', error = ${code.message}, error_code = ${code.code} where id = $id".update.run.void
   )
 
   def delete(id: UUID): IO[Unit] = tx(sql"delete from recording where id = $id".update.run.void)
@@ -89,11 +91,12 @@ final class RecordingStore(xa: Transactor[IO]) extends TxStore(xa) {
     Option[String],
     Option[String],
     Int,
-    UUID
+    UUID,
+    Option[String]
   )
 
   private def query(me: UUID, where: Fragment, limit: Int): ConnectionIO[List[RecordingDto]] =
-    (fr"""select x.id, x.meeting_id, r.code, x.title, u.name, x.status, x.started_at, x.ended_at, x.bytes, x.file_url, x.error, x.shared, x.user_id
+    (fr"""select x.id, x.meeting_id, r.code, x.title, u.name, x.status, x.started_at, x.ended_at, x.bytes, x.file_url, x.error, x.shared, x.user_id, x.error_code
           from recording x join room r on r.id = x.room_id join app_user u on u.id = x.user_id where""" ++
       visible(me) ++ fr"and" ++ where ++
       fr"order by x.started_at desc limit $limit").query[Row].map(r =>
@@ -108,9 +111,10 @@ final class RecordingStore(xa: Transactor[IO]) extends TxStore(xa) {
         r._8.map(_.toString),
         r._9,
         r._10,
-        r._11,
+        ErrorCode.shown(r._14, r._11),
         r._12,
-        r._13 == me
+        r._13 == me,
+        r._14
       )
     ).to[List]
 

@@ -29,6 +29,12 @@ final class OAuthRoutes(oauth: OAuthStore, clients: List[OAuthClient], sessions:
 
     def userId(p: Principal): UUID = p.user.id
 
+    // 許可の画面に出す名前と、連携元の login_hint と照らす IdP の sub
+    def account(uid: UUID): IO[Option[OAuthProvider.Account]] = oauth.account(uid)
+
+    def tokenOwner(req: Request[IO], c: OAuthClient, token: String): IO[Option[UUID]] =
+      oauth.issuedOwner(Crypto.sha256(token), c.id, "api_token", List("token_hash"))
+
     override def scopes(c: OAuthClient, requested: Option[String]): Option[List[String]] =
       OAuthProvider.requestedScopes(c.scopes, requested, List(TokenScope.Read))
 
@@ -66,6 +72,7 @@ final class OAuthRoutes(oauth: OAuthStore, clients: List[OAuthClient], sessions:
            |.logo{display:flex;align-items:center;gap:.5rem;color:#2563eb;font-weight:800;margin-bottom:.6rem}.logo img{width:28px;height:28px}
            |.actions{display:flex;gap:.6rem;justify-content:flex-end;margin-top:1.2rem}button{font:inherit;border-radius:8px;padding:.5rem 1.1rem;cursor:pointer;
            |border:1px solid #cbd5e1;background:transparent;color:inherit}button.primary{background:#2563eb;border-color:#2563eb;color:#fff}
+           |a.button{display:inline-block;text-decoration:none;border-radius:8px;padding:.5rem 1.1rem;background:#2563eb;color:#fff}
            |ul{padding-left:1.2rem;margin:.4rem 0}</style></head><body><div class="card"><div class="logo"><img src="/logo.svg" alt="">skaka</div>$body</div></body></html>""".stripMargin
       IO.pure(OAuthProvider.htmlResponse(
         html,

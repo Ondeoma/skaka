@@ -9,6 +9,10 @@ import sbirds.auth.Crypto
 import skaka.db.*
 import skaka.shared.*
 
+import sbirds.links.{LinkAccountCheck, LinkClient}
+import sbirds.observe.Log
+import sbirds.shared.{LibErrorCode, LinkResult}
+
 import java.time.Instant
 
 /**
@@ -53,7 +57,7 @@ final class SkawauRoutes(d: ApiRoutes.Deps) extends RouteSupport {
             "state" -> state,
             "code_challenge" -> Crypto.pkceChallenge(verifier),
             "code_challenge_method" -> "S256"
-          )).renderString)
+          ) ++ Option(u.sub).filter(_.nonEmpty).map("login_hint" -> _)).renderString)
       }
     )
 
@@ -68,10 +72,14 @@ final class SkawauRoutes(d: ApiRoutes.Deps) extends RouteSupport {
           case Some((_, verifier, back)) =>
             param(req, "code").fold(done(back, "error")) { code =>
               c.exchange(code, callback, verifier).flatMap {
-                case Right((token, scopes)) if scopes.contains("write") =>
+                // skawau で許可した人が、連携を始めた人と違う（skawau に別のアカウントでログインしていた）. 古い版の skawau は sub を返さない
+                case Right((token, _, sub)) if LinkClient.mismatched(Option(u.sub).filter(_.nonEmpty), sub) =>
+                  c.revoke(token) *> Log.report(LibErrorCode.LinkAccountMismatch, s"provider=skawau user=${u.id}") *>
+                    done(back, LinkResult.AccountMismatch)
+                case Right((token, scopes, _)) if scopes.contains("write") =>
                   links.saveToken(u.id, box.seal(token, links.table, u.id)) *> done(back, "connected")
                 // 書き込みを許されていない（skawau の OAUTH_CLIENTS の scopes に write がない）
-                case Right((token, _)) => c.revoke(token) *> done(back, "readonly")
+                case Right((token, _, _)) => c.revoke(token) *> done(back, "readonly")
                 case Left(e) => sbirds.http.Errors.report(ErrorCode.SkawauTokenExchangeFailed, e.toString) *>
                     done(back, "error")
               }
@@ -105,4 +113,28 @@ final class SkawauRoutes(d: ApiRoutes.Deps) extends RouteSupport {
       SkawauLinkDto(d.recorder.isDefined, d.recorder.map(_.client.cfg.url), t.isDefined, t.map(_._2.toString))
     )
 
+}
+
+object SkawauRoutes {
+
+  /**
+   * 保存した skawau のトークンが、連携を始めた利用者のものかを確かめ、違うものを失効させて消す
+   * （別のアカウントで許可されたトークンの片付け. 起動の後と 1 日 1 回. 1 ノードだけ）.
+   */
+  def accountCheck(c: SkawauClient,
+                   links: SkawauStore,
+                   box: skaka.auth.SecretBox,
+                   lock: sbirds.db.JobLock): IO[Nothing] =
+    LinkAccountCheck.schedule(Some(lock))(
+      links.tokens.flatMap(ts =>
+        LinkAccountCheck.verifyAll[(java.util.UUID, Array[Byte])](
+          ts,
+          (uid, enc) => IO.pure(box.open(enc, links.table, uid)),
+          (uid, _) => links.subOf(uid),
+          c.owner,
+          (item, t) => c.revoke(t) *> links.deleteTokenIf(item._1, item._2),
+          (uid, _) => s"provider=skawau user=$uid"
+        )
+      )
+    )
 }

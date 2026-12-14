@@ -246,4 +246,20 @@ class CoreSpec extends munit.FunSuite {
     assertEquals(l3.recording, None)
     assertEquals(sent(fx3, "a"), List(ServerMsg.Recording(None)))
   }
+
+  test("ErrorCode.shown: コードがあれば決まった文言. コードの無い前の版の文言は、接続できませんのあとの例外の文を落とす") {
+    assertEquals(
+      ErrorCode.shown(Some(ErrorCode.SkawauSaveFailed.code), Some("skawau: なにか")),
+      Some(ErrorCode.SkawauSaveFailed.message)
+    )
+    assertEquals(ErrorCode.shown(None, Some("保存できませんでした")), Some("保存できませんでした"))
+    assertEquals(
+      ErrorCode.shown(None, Some("skawau: skawau に接続できません: Connection refused: internal-host/10.0.0.1:8092")),
+      Some("skawau: skawau に接続できません")
+    )
+    // 知らないコード（あとの版が足したもの）は、error の列の文言
+    assertEquals(ErrorCode.shown(Some("SKAKA-9999"), Some("決まった文言")), Some("決まった文言"))
+    assertEquals(ErrorCode.shown(None, None), None)
+    assertEquals(ErrorCode.byCode("SKAKA-5023"), Some(ErrorCode.SkawauSaveFailed))
+  }
 }

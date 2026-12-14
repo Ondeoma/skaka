@@ -6,12 +6,16 @@ import cats.syntax.all.*
 import doobie.*
 import doobie.implicits.*
 import doobie.postgres.implicits.*
+import skaka.core.ErrorCode
 import skaka.shared.*
 
 import java.time.Instant
 import java.util.UUID
 
-/** 議事録・要約（skakapo の会話の返事を取り込んだもの）. */
+/**
+ * 議事録・要約（skakapo の会話の返事を取り込んだもの）. 失敗はコード（errorCode・fileErrorCode）で持つ.
+ * error・fileError は前の版が読む列（決まった文言. 前の版が残した行はコードが無く、この文言だけ）.
+ */
 final case class Minutes(id: UUID,
                          meetingId: UUID,
                          userId: UUID,
@@ -25,7 +29,9 @@ final case class Minutes(id: UUID,
                          fileUrl: Option[String],
                          fileError: Option[String],
                          createdAt: Instant,
-                         updatedAt: Instant) {
+                         updatedAt: Instant,
+                         errorCode: Option[String] = None,
+                         fileErrorCode: Option[String] = None) {
   def dto(viewer: UUID, by: String): MinutesDto =
     MinutesDto(
       id,
@@ -33,12 +39,14 @@ final case class Minutes(id: UUID,
       viewer == userId,
       status,
       body,
-      error,
+      ErrorCode.shown(errorCode, error),
       sessionUrl,
       createdAt.toString,
       updatedAt.toString,
       fileUrl,
-      fileError
+      ErrorCode.shown(fileErrorCode, fileError),
+      errorCode,
+      fileErrorCode
     )
 }
 
@@ -58,7 +66,9 @@ final class MinutesStore(xa: Transactor[IO]) extends TxStore(xa) {
     "file_url",
     "file_error",
     "created_at",
-    "updated_at"
+    "updated_at",
+    "error_code",
+    "file_error_code"
   )
   private val cols = Fragment.const(names.mkString(", "))
 
@@ -72,13 +82,17 @@ final class MinutesStore(xa: Transactor[IO]) extends TxStore(xa) {
     tx((fr"select" ++ cols ++ fr"from minutes where id = $id").query[Minutes].option)
 
   /** 取り込んだ・失敗した. */
-  def update(id: UUID, status: String, body: Option[String], error: Option[String]): IO[Unit] = tx(
-    sql"""update minutes set status = $status, body = coalesce($body, body), error = $error, updated_at = now() where id = $id""".update.run.void
+  def update(id: UUID, status: String, body: Option[String], error: Option[sbirds.shared.ErrorCode]): IO[Unit] = tx(
+    sql"""update minutes set status = $status, body = coalesce($body, body), error = ${error.map(_.message)},
+          error_code = ${error.map(_.code)}, updated_at = now() where id = $id""".update.run.void
   )
 
   /** skawau に置いた（fileId）・置けなかった（error）. */
-  def filed(id: UUID, fileId: Option[UUID], url: Option[String], error: Option[String]): IO[Unit] = tx(
-    sql"""update minutes set file_id = coalesce($fileId, file_id), file_url = coalesce($url, file_url), file_error = $error where id = $id""".update.run.void
+  def filed(id: UUID, fileId: Option[UUID], url: Option[String], error: Option[sbirds.shared.ErrorCode]): IO[Unit] = tx(
+    sql"""update minutes set file_id = coalesce($fileId, file_id), file_url = coalesce($url, file_url), file_error = ${error.map(
+        _.message
+      )},
+          file_error_code = ${error.map(_.code)} where id = $id""".update.run.void
   )
 
   def delete(id: UUID): IO[Unit] = tx(sql"delete from minutes where id = $id".update.run.void)

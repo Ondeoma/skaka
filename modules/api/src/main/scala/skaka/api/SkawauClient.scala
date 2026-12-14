@@ -8,7 +8,7 @@ import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.client.Client
 import org.http4s.headers.{`Content-Length`, `Content-Type`}
 import sbirds.auth.OAuthToken
-import sbirds.links.RemoteJson
+import sbirds.links.{LinkClient, RemoteJson}
 import skaka.core.ErrorCode
 
 import java.util.UUID
@@ -34,8 +34,13 @@ final class SkawauClient(val cfg: SkawauConfig, http: Client[IO], upload: Client
   private def send(c: Client[IO], req: Request[IO]): IO[Either[(Int, String), Json]] =
     RemoteJson.run(c, req, "skawau", ErrorCode.LinkBadGateway)
 
-  /** 認可コードをトークンに替える. (トークン, スコープ. 応答に無ければ read). */
-  def exchange(code: String, redirect: String, verifier: String): IO[Either[String, (String, List[String])]] = {
+  /**
+   * 認可コードをトークンに替える. (トークン, スコープ〈応答に無ければ read〉, 持ち主の IdP の sub).
+   * sub は skawau が足す拡張の項目（古い版の skawau は返さないので None）.
+   */
+  def exchange(code: String,
+               redirect: String,
+               verifier: String): IO[Either[String, (String, List[String], Option[String])]] = {
     val form = UrlForm(
       "grant_type" -> "authorization_code",
       "code" -> code,
@@ -43,9 +48,12 @@ final class SkawauClient(val cfg: SkawauConfig, http: Client[IO], upload: Client
       "code_verifier" -> verifier
     )
     OAuthToken.send(http, uri("/oauth/token"), form, Some(basic)).map(_.map(t =>
-      t.access -> Option(t.scope).filter(_.nonEmpty).getOrElse("read").split(' ').toList
+      (t.access, Option(t.scope).filter(_.nonEmpty).getOrElse("read").split(' ').toList, t.sub)
     ))
   }
+
+  /** トークンの持ち主（skawau の /oauth/whoami. 古い版で入口が無い・届かないときは Unknown）. */
+  def owner(token: String): IO[LinkClient.Owner] = LinkClient.owner(http, uri("/oauth/whoami"), basic, token)
 
   def revoke(token: String): IO[Unit] =
     send(

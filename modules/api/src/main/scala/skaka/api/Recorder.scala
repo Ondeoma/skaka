@@ -193,7 +193,7 @@ final class Recorder private (store: RecordingStore,
   def recover: IO[Int] =
     store.open.flatMap(_.traverse { r =>
       Files[IO].exists(file(r.id)).flatMap {
-        case false => store.failed(r.id, "サーバーが止まったため、録画の中身が残っていません")
+        case false => store.failed(r.id, ErrorCode.RecordingDataLost)
         case true =>
           Files[IO].size(file(r.id)).flatMap(n => store.stopped(r.id, n, None, r.endedAt.getOrElse(Instant.now()))) *>
             sup.supervise(save(r.id)).void
@@ -244,10 +244,10 @@ final class Recorder private (store: RecordingStore,
           } yield ()
         val result = go.value.flatMap {
           case Right(_) => IO.pure(true)
-          case Left(m) => store.failed(id, m).as(false)
+          case Left(code) => store.failed(id, code).as(false)
         }.handleErrorWith(e =>
-          sbirds.observe.Log.report(ErrorCode.LinkBadGateway, s"recording=$id: $e", e) *>
-            store.failed(id, "保存できませんでした").as(false)
+          sbirds.observe.Log.report(ErrorCode.RecordingSaveFailed, s"recording=$id: $e", e) *>
+            store.failed(id, ErrorCode.RecordingSaveFailed).as(false)
         )
         result.flatMap(ok =>
           sbirds.observe.Metrics.count("skaka.recordings.saved", "result" -> (if ok then "ok" else "failed")) *>

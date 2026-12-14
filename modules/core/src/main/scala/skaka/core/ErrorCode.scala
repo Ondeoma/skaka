@@ -81,6 +81,8 @@ enum ErrorCode(val code: String, val status: Int, val message: String) extends s
   case RecordingMeetingIdInvalid extends ErrorCode("SKAKA-3017", 400, "meeting は会議の id です")
   case RecordingDeleteNotAllowed extends ErrorCode("SKAKA-3018", 403, "録画した人か会議室の持ち主だけが消せます")
   case RecordingDiskFull extends ErrorCode("SKAKA-3019", 507, "サーバーの録画の置き場所に空きがありません。管理者に連絡してください")
+  case RecordingDataLost extends ErrorCode("SKAKA-3020", 500, "サーバーが止まったため、録画の中身が残っていません")
+  case RecordingSaveFailed extends ErrorCode("SKAKA-3021", 500, "保存できませんでした")
   case RecordingCleanupFailed extends ErrorCode("SKAKA-9009", 500, "録画の古い一時ファイルを消せませんでした")
   case TranscriptionStopped extends ErrorCode("SKAKA-4001", 409, "文字起こしは止まっています")
   case AudioTypeUnsupported extends ErrorCode("SKAKA-4002", 415, "音声は WAV・WebM・Ogg・MP4 で送ってください")
@@ -100,6 +102,13 @@ enum ErrorCode(val code: String, val status: Int, val message: String) extends s
   case TranscriptionUnavailable extends ErrorCode("SKAKA-4015", 503, "文字起こしは使えません（サーバーに Whisper が設定されていません）")
   case SpeechBusy extends ErrorCode("SKAKA-4016", 429, "音声の送信が多すぎます。少し待ってから話してください")
   case MinutesInProgress extends ErrorCode("SKAKA-4018", 409, "この会議の議事録を作っています。できあがってからもう一度頼んでください")
+  case MinutesSkakapoTokenRejected
+    extends ErrorCode("SKAKA-4019", 409, "skakapo の API トークンが使えません。設定の画面で登録し直してください")
+  case MinutesSkakapoTaskFailed extends ErrorCode("SKAKA-4020", 502, "skakapo の作業が失敗しました。skakapo の会話を確かめてください")
+  case MinutesNoReply extends ErrorCode("SKAKA-4021", 502, "skakapo の返事がありません")
+  case MinutesTimedOut
+    extends ErrorCode("SKAKA-4022", 504, "skakapo の返事を待ちきれませんでした。skakapo の会話を確かめて「取り込み直す」を押してください")
+  case MinutesImportFailed extends ErrorCode("SKAKA-4023", 500, "取り込めませんでした")
   case SpeechKeyRequired extends ErrorCode("SKAKA-4017", 401, "音声の鍵（X-Speech-Key）が必要です")
   case SkawauNotConfigured extends ErrorCode("SKAKA-5001", 503, "skawau との連携が設定されていません")
   case LinkNotConfigured extends ErrorCode("SKAKA-5002", 503, "連携が設定されていません")
@@ -122,6 +131,16 @@ enum ErrorCode(val code: String, val status: Int, val message: String) extends s
   case PushServiceNotAllowed extends ErrorCode("SKAKA-6001", 400, "このプッシュのサービスには送れません")
   case PushSubscriptionInvalid extends ErrorCode("SKAKA-6002", 400, "購読の内容が正しくありません")
   case SkawauTokenExchangeFailed extends ErrorCode("SKAKA-5018", 502, "skawau との連携のトークンを受け取れませんでした")
+  case SkawauUnreachable extends ErrorCode("SKAKA-5019", 502, "skawau に接続できません。しばらくしてから、もう一度保存してください")
+  case SkawauLinkExpired
+    extends ErrorCode("SKAKA-5020", 409, "skawau との連携が切れています。設定の画面で連携し直してから、もう一度保存してください")
+  case SkawauTokenUnreadable
+    extends ErrorCode("SKAKA-5021", 409, "skawau のトークンを読めません（SECRET_KEY が変わりました）。連携し直してください")
+  case SkawauBadResponse extends ErrorCode("SKAKA-5022", 502, "skawau の応答を読めません")
+  case SkawauSaveFailed extends ErrorCode("SKAKA-5023", 502, "skawau に保存できませんでした")
+  case SkawauForbidden extends ErrorCode("SKAKA-5024", 403, "skawau で権限がありません")
+  case SkawauQuotaExceeded extends ErrorCode("SKAKA-5025", 507, "skawau の容量が足りません。skawau で空きを作ってから、もう一度保存してください")
+  case SkawauFileTooLarge extends ErrorCode("SKAKA-5026", 413, "skawau に置ける大きさを超えています")
   case Unexpected extends ErrorCode("SKAKA-9001", 500, "サーバーでエラーが発生しました")
   case HealthCheckFailed extends ErrorCode("SKAKA-9002", 503, "データベースを使えません")
   case PurgeFailed extends ErrorCode("SKAKA-9003", 500, "期限の切れたセッションを消せませんでした")
@@ -130,4 +149,24 @@ enum ErrorCode(val code: String, val status: Int, val message: String) extends s
   case MeetingNoticeFailed extends ErrorCode("SKAKA-9006", 500, "会議の開始を知らせられませんでした")
   case OidcDiscoveryFailed extends ErrorCode("SKAKA-9007", 503, "OIDC の discovery に失敗しました。ログインのときにもう一度試します")
   case McpToolFailed extends ErrorCode("SKAKA-9008", 500, "MCP のツールの実行に失敗しました")
+}
+
+object ErrorCode {
+
+  /** コードの文字列から（DB に残したコードを読むとき. 知らないコードは None）. */
+  def byCode(code: String): Option[ErrorCode] = values.find(_.code == code)
+
+  /**
+   * DB に残した失敗を、画面・API に出す文言にする. コードがあれば、その決まった文言.
+   * コードの無い行（前の版が文言だけを残したもの）は、その文言を出す. ただし「接続できません」のあとの例外の文（接続先のホスト名・ポートを含み得る）は落とす.
+   */
+  def shown(code: Option[String], legacy: Option[String]): Option[String] =
+    code.flatMap(byCode).map(_.message).orElse(legacy.map(legacyText))
+
+  private val Unreachable = "接続できません"
+
+  def legacyText(s: String): String = s.indexOf(Unreachable) match {
+    case -1 => s
+    case i => s.take(i + Unreachable.length)
+  }
 }

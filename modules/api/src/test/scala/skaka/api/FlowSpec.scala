@@ -16,6 +16,7 @@ import org.http4s.implicits.*
 import org.typelevel.ci.CIString
 import sbirds.auth.{OidcClient, OidcConfig}
 import skaka.auth.SecretBox
+import skaka.core.ErrorCode
 import skaka.db.*
 import sbirds.devidp.DevIdp
 import skaka.shared.*
@@ -706,6 +707,45 @@ class FlowSpec extends munit.CatsEffectSuite {
     } yield ()
   }
 
+  test("録画: skawau に置けなかったら、原因のコードを残し、決まった文言を出す（skawau の文言・接続先は出さない）. もう一度保存できる") {
+    val f = fixture()
+    for {
+      a <- login("失敗する人", "failer@example.com")
+      cn <- call(a, Method.GET, "/api/integrations/skawau/connect").map(location)
+      _ <- call(a, Method.GET, s"/api/integrations/skawau/callback?state=${cn.params("state")}&code=${FakeSkawau.Code}")
+      r <- call(a, Method.POST, "/api/rooms", RoomReq("置けない録画").asJson).flatMap(json[RoomDto])
+      ca <- join(Some(a), r.code).flatMap(j => connect(j.ticket))
+      _ <- ca.await { case w: ServerMsg.Welcome => () }
+      // 会議の記録は裏で書かれる（録画は会議に結び付く）
+      _ <- IO.sleep(300.millis)
+      rec <- call(
+        a,
+        Method.POST,
+        "/api/recordings",
+        RecordingStartReq(r.code, "video/webm").asJson
+      ).flatMap(json[RecordingDto])
+      _ <- chunk(a, rec.id, 0, webmHead)
+      _ <- f.skawau.fail.set(Some(500 -> "internal-store.example:9000 に書けません"))
+      _ <- call(a, Method.POST, s"/api/recordings/${rec.id}/finish", RecordingFinishReq(1000).asJson)
+      sv <- saved(a, rec.id)
+      _ <- f.skawau.fail.set(None)
+      _ = assertEquals(
+        (sv.status, sv.errorCode, sv.error),
+        (RecordingStatus.Failed, Some(ErrorCode.SkawauSaveFailed.code), Some(ErrorCode.SkawauSaveFailed.message))
+      )
+      // MCP にも決まった文言で出る
+      tk <- call(a, Method.POST, "/api/tokens", ApiTokenReq("ro", TokenScope.Read, None).asJson)
+        .flatMap(json[ApiTokenCreated])
+      lr <- tool(tk.token, "list_recordings", "room" -> r.code.asJson)
+      _ = assert(lr._2.contains(ErrorCode.SkawauSaveFailed.message) && !lr._2.contains("internal-store"), lr.toString)
+      // もう一度保存すれば、コードも消える
+      re <- call(a, Method.POST, s"/api/recordings/${rec.id}/retry")
+      _ = assert(re.status.isSuccess, re.status.toString)
+      ok <- saved(a, rec.id)
+      _ = assertEquals((ok.status, ok.errorCode, ok.error), (RecordingStatus.Saved, None, None))
+    } yield ()
+  }
+
   test("skuaka への認可（OAuth）: 許可の画面・コードをトークンに・トークンで予定付きの会議室を作る・予定の写しを変える・失効") {
     val f = fixture()
     val redirect = "http://skuaka.test/api/integrations/skaka/callback"
@@ -955,6 +995,20 @@ class FlowSpec extends munit.CatsEffectSuite {
       _ = assert(new String(wr.head._2, "UTF-8").contains("直しました"))
       ups <- f.skawau.uploads.get
       _ = assertEquals(ups.count(_._1("path").startsWith("skaka 議事録/")), 1)
+      // skawau に置けなかったら、原因のコードを残し、決まった文言を出す（skawau の文言はログにだけ）
+      _ <- f.skawau.fail.set(Some(507 -> "internal-store.example:9000 が一杯です"))
+      fl <- call(a, Method.POST, s"/api/minutes/${m2.id}/file")
+      _ <- f.skawau.fail.set(None)
+      _ = assert(fl.status.isSuccess, fl.status.toString)
+      d3 <- call(a, Method.GET, s"/api/meetings/$mid").flatMap(json[MeetingDetailDto])
+      _ = assertEquals(
+        d3.minutes.map(x => (x.fileErrorCode, x.fileError)),
+        List((Some(ErrorCode.SkawauQuotaExceeded.code), Some(ErrorCode.SkawauQuotaExceeded.message)))
+      )
+      // もう一度置けたら消える
+      _ <- call(a, Method.POST, s"/api/minutes/${m2.id}/file")
+      d4 <- call(a, Method.GET, s"/api/meetings/$mid").flatMap(json[MeetingDetailDto])
+      _ = assertEquals(d4.minutes.map(x => (x.fileErrorCode, x.fileError)), List((None, None)))
     } yield ()
   }
 
@@ -1263,15 +1317,26 @@ class FlowSpec extends munit.CatsEffectSuite {
   }
 }
 
-/** テスト用の偽の skawau（OAuth のトークンの発行・ルート・アップロード・ユーザーの照会・共有）. */
+/**
+ * テスト用の偽の skawau（OAuth のトークンの発行・ルート・アップロード・ユーザーの照会・共有）.
+ * fail を入れると、アップロードと中身の書き換えをその状態と文言（{"error": …}）で断る.
+ */
 final class FakeSkawau(val uploads: Ref[IO, List[(Map[String, String], Array[Byte])]],
                        val shares: Ref[IO, List[(UUID, UUID)]],
-                       val writes: Ref[IO, List[(UUID, Array[Byte])]]) {
+                       val writes: Ref[IO, List[(UUID, Array[Byte])]],
+                       val fail: Ref[IO, Option[(Int, String)]]) {
   import FakeSkawau.*
 
   private def authed(req: Request[IO])(f: => IO[Response[IO]]): IO[Response[IO]] =
     if req.headers.get[Authorization].exists(_.credentials == Credentials.Token(AuthScheme.Bearer, Token)) then f
     else IO.pure(Response[IO](Status.Unauthorized))
+
+  /** fail が入っていれば断る. */
+  private def failing(f: => IO[Response[IO]]): IO[Response[IO]] = fail.get.flatMap {
+    case Some((st, m)) =>
+      IO.pure(Response[IO](Status.fromInt(st).toOption.get).withEntity(Json.obj("error" -> m.asJson)))
+    case None => f
+  }
 
   val routes: HttpRoutes[IO] = HttpRoutes.of[IO] {
     case req @ POST -> Root / "oauth" / "token" =>
@@ -1291,13 +1356,13 @@ final class FakeSkawau(val uploads: Ref[IO, List[(Map[String, String], Array[Byt
     case req @ GET -> Root / "api" / "files" / "root" =>
       authed(req)(Ok(Json.obj("folder" -> Json.obj("id" -> Root0.asJson))))
     case req @ PUT -> Root / "api" / "files" / _ / "upload" =>
-      authed(req)(req.body.compile.to(Array).flatMap { b =>
+      authed(req)(failing(req.body.compile.to(Array).flatMap { b =>
         uploads.update(_ :+ (req.params -> b)) *> Ok(Json.obj("id" -> File.asJson, "name" -> req.params("name").asJson))
-      })
+      }))
     case req @ PUT -> Root / "api" / "files" / id / "content" =>
-      authed(req)(req.body.compile.to(Array).flatMap(b =>
+      authed(req)(failing(req.body.compile.to(Array).flatMap(b =>
         writes.update(_ :+ (UUID.fromString(id) -> b)) *> Ok(Json.obj("id" -> id.asJson))
-      ))
+      )))
     case req @ POST -> Root / "api" / "users" / "lookup" =>
       authed(req)(req.as[Json].flatMap(j =>
         Ok(Json.obj("users" -> j.hcursor.get[List[String]]("emails").getOrElse(Nil)
@@ -1321,8 +1386,9 @@ object FakeSkawau {
   def create: IO[FakeSkawau] = (
     Ref.of[IO, List[(Map[String, String], Array[Byte])]](Nil),
     Ref.of[IO, List[(UUID, UUID)]](Nil),
-    Ref.of[IO, List[(UUID, Array[Byte])]](Nil)
-  ).mapN(new FakeSkawau(_, _, _))
+    Ref.of[IO, List[(UUID, Array[Byte])]](Nil),
+    Ref.of[IO, Option[(Int, String)]](None)
+  ).mapN(new FakeSkawau(_, _, _, _))
 }
 
 /** テスト用の偽の skuaka（トークン1つ・ユーザー2人・メインのカレンダー1つ・予定）. */

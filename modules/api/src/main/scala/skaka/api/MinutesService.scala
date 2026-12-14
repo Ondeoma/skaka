@@ -112,9 +112,12 @@ final class MinutesService private (store: MinutesStore,
       case Some(m) if m.userId != u.id => IO.pure(Left(AppError(ErrorCode.MinutesRefreshRequesterOnly)))
       case Some(m) =>
         read(m, 0L, 0).value.flatMap {
-          case Left((_, e)) => IO.pure(Left(AppError(ErrorCode.MinutesSkakapoFailed, e)))
+          case Left((e, detail)) =>
+            sbirds.observe.Log.report(e.code, s"minutes=$id: $detail").as(Left(e))
           case Right(Progress(_, _, None, Some(err))) =>
-            store.update(id, MinutesStatus.Failed, None, Some(err)).as(Right(()))
+            taskFailed(id, err) *>
+              store.update(id, MinutesStatus.Failed, None, Some(ErrorCode.MinutesSkakapoTaskFailed))
+                .as(Right(()))
           case Right(Progress(st, _, text, _)) =>
             if st == Busy then
               store.update(id, MinutesStatus.Running, None, None) *> sup.supervise(follow(m)).as(Right(()))
@@ -123,7 +126,7 @@ final class MinutesService private (store: MinutesStore,
                 id,
                 if text.isDefined then MinutesStatus.Done else MinutesStatus.Failed,
                 text,
-                Option.when(text.isEmpty)("skakapo の返事がありません")
+                Option.when(text.isEmpty)(ErrorCode.MinutesNoReply)
               ) *> IO.whenA(text.isDefined)(file(id)).as(Right(()))
         }
     }
@@ -135,14 +138,24 @@ final class MinutesService private (store: MinutesStore,
       case Some(m) => store.delete(m.id).as(Right(()))
     }
 
-  /** 進み具合: 会話の状態（Busy・Idle・Failed）、読んだ最後の出来事、いちばん新しい返事、失敗の文言. */
+  /** 進み具合: 会話の状態（Busy・Idle・Failed）、読んだ最後の出来事、いちばん新しい返事、失敗の文（skakapo が書いたもの. ログにだけ出す）. */
   private final case class Progress(state: Int, after: Long, text: Option[String], error: Option[String])
 
-  /** skakapo の会話の出来事を読む（wait 秒まで、新しい出来事を待つ）. */
-  private def read(m: Minutes, after: Long, wait: Int): EitherT[IO, (Int, String), Progress] =
-    EitherT(link.linkedFor(m.userId).value.map(_.left.map(e => 0 -> e.message))).flatMap {
+  /** skakapo の作業が失敗した（skakapo の文はログにだけ出す）. */
+  private def taskFailed(id: UUID, detail: String): IO[Unit] =
+    sbirds.observe.Log.report(ErrorCode.MinutesSkakapoTaskFailed, s"minutes=$id: ${detail.take(500)}")
+
+  /**
+   * skakapo の会話の出来事を読む（wait 秒まで、新しい出来事を待つ）. 読めなければ、利用者に見せるエラーと、ログにだけ出す詳しい文
+   * （skakapo の応答の文言. 接続先などを含み得る）.
+   */
+  private def read(m: Minutes, after: Long, wait: Int): EitherT[IO, (AppError, String), Progress] =
+    link.linkedFor(m.userId).leftMap(e => e -> e.message).flatMap {
       (c, token, _) =>
-        EitherT(c.call(token, Method.GET, s"/api/sessions/${m.sessionId}/events?after=$after&wait=$wait")).map { j =>
+        EitherT(c.call(token, Method.GET, s"/api/sessions/${m.sessionId}/events?after=$after&wait=$wait")).leftMap {
+          case (401, e) => AppError(ErrorCode.MinutesSkakapoTokenRejected) -> s"skakapo 401: $e"
+          case (status, e) => AppError(ErrorCode.MinutesSkakapoFailed) -> s"skakapo $status: $e"
+        }.map { j =>
           val c0 = j.hcursor
           val status = c0.downField("session").get[String]("status").getOrElse("")
           val events = c0.downField("events").as[List[Json]].getOrElse(Nil).map(_.hcursor)
@@ -159,7 +172,7 @@ final class MinutesService private (store: MinutesStore,
             state,
             last,
             texts("assistant").lastOption.map(_.trim).filter(_.nonEmpty),
-            Option.when(state == Failed)(texts("error").lastOption.getOrElse("skakapo の作業が失敗しました"))
+            Option.when(state == Failed)(texts("error").lastOption.getOrElse(""))
           )
         }
     }
@@ -168,16 +181,20 @@ final class MinutesService private (store: MinutesStore,
   private def follow(m: Minutes): IO[Unit] = {
     def loop(after: Long, text: Option[String], deadline: Long): IO[Unit] =
       read(m, after, interval.toSeconds.toInt.min(25)).value.flatMap {
-        case Left((401, _)) =>
-          store.update(m.id, MinutesStatus.Failed, None, Some("skakapo の API トークンが使えません。設定の画面で登録し直してください"))
-        case Left((_, e)) =>
+        case Left((e, _)) if e.code == ErrorCode.MinutesSkakapoTokenRejected =>
+          store.update(m.id, MinutesStatus.Failed, None, Some(e.code))
+        case Left((e, detail)) =>
           IO.monotonic.flatMap(t =>
-            if t.toMillis > deadline then store.update(m.id, MinutesStatus.Failed, None, Some(e))
+            if t.toMillis > deadline then
+              sbirds.observe.Log.report(e.code, s"minutes=${m.id}: $detail") *>
+                store.update(m.id, MinutesStatus.Failed, None, Some(e.code))
             else IO.sleep(interval) *> loop(after, text, deadline)
           )
         case Right(p) =>
           val latest = p.text.orElse(text)
-          if p.state == Failed then store.update(m.id, MinutesStatus.Failed, latest, p.error)
+          if p.state == Failed then
+            taskFailed(m.id, p.error.getOrElse("")) *>
+              store.update(m.id, MinutesStatus.Failed, latest, Some(ErrorCode.MinutesSkakapoTaskFailed))
           else if p.state == Idle && latest.isDefined then
             store.update(m.id, MinutesStatus.Done, latest, None) *>
               sbirds.observe.Metrics.count("skaka.minutes.done") *>
@@ -189,15 +206,15 @@ final class MinutesService private (store: MinutesStore,
                   m.id,
                   MinutesStatus.Failed,
                   latest,
-                  Some("skakapo の返事を待ちきれませんでした。skakapo の会話を確かめて「取り込み直す」を押してください")
+                  Some(ErrorCode.MinutesTimedOut)
                 )
               else (if p.after == after then IO.sleep(interval) else IO.unit) *> loop(p.after, latest, deadline)
             }
       }
     IO.monotonic.flatMap(t => loop(0L, None, t.toMillis + limit.toMillis))
       .handleErrorWith(e =>
-        sbirds.observe.Log.report(ErrorCode.MinutesSkakapoFailed, s"minutes=${m.id}: $e", e) *>
-          store.update(m.id, MinutesStatus.Failed, None, Some("取り込めませんでした"))
+        sbirds.observe.Log.report(ErrorCode.MinutesImportFailed, s"minutes=${m.id}: $e", e) *>
+          store.update(m.id, MinutesStatus.Failed, None, Some(ErrorCode.MinutesImportFailed))
       )
   }
 
@@ -234,7 +251,7 @@ final class MinutesService private (store: MinutesStore,
           token <- f.token(m.userId)
           folder <- f.monthFolder(Folder, m.userId, m.createdAt)
           before <-
-            m.fileId.fold(EitherT.rightT[IO, String](Option.empty[UUID]))(f.write(token, m.userId, _, data, Mime))
+            m.fileId.fold(EitherT.rightT[IO, ErrorCode](Option.empty[UUID]))(f.write(token, m.userId, _, data, Mime))
           fileId <- before.fold(
             f.put(
               token,
@@ -245,15 +262,15 @@ final class MinutesService private (store: MinutesStore,
               data.length.toLong,
               Mime
             ).semiflatTap(fid => f.share(token, m.userId, fid, m.meetingId))
-          )(fid => EitherT.rightT[IO, String](fid))
+          )(fid => EitherT.rightT[IO, ErrorCode](fid))
         } yield fileId
         go.value.flatMap {
           case Right(fid) => store.filed(id, Some(fid), Some(f.url(fid)), None) *>
               sbirds.observe.Metrics.count("skaka.minutes.filed")
           case Left(e) => store.filed(id, None, None, Some(e))
         }.handleErrorWith(e =>
-          sbirds.observe.Log.report(ErrorCode.LinkBadGateway, s"minutes=$id: $e", e) *>
-            store.filed(id, None, None, Some("skawau に保存できませんでした"))
+          sbirds.observe.Log.report(ErrorCode.SkawauSaveFailed, s"minutes=$id: $e", e) *>
+            store.filed(id, None, None, Some(ErrorCode.SkawauSaveFailed))
         )
       case _ => IO.unit
     }

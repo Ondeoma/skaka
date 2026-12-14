@@ -151,6 +151,7 @@ final case class MeetingOutputsDto(recordings: List[RecordingDto], minutes: List
 /**
  * 議事録・要約. status は running（skakapo が作っている）・done・failed. sessionUrl は skakapo の会話（続けて直してもらえる）.
  * fileUrl は skawau に置いたファイル（頼んだ人の skawau. 参加者と共有）、fileError は置けなかった理由.
+ * error・fileError はエラーコード（errorCode・fileErrorCode）から決まる文言（前の版が残した行はコードが無い）.
  */
 final case class MinutesDto(id: UUID,
                             by: String,
@@ -162,7 +163,9 @@ final case class MinutesDto(id: UUID,
                             createdAt: String,
                             updatedAt: String,
                             fileUrl: Option[String] = None,
-                            fileError: Option[String] = None)
+                            fileError: Option[String] = None,
+                            errorCode: Option[String] = None,
+                            fileErrorCode: Option[String] = None)
   derives ConfiguredCodec
 
 /** 会議の記録を Markdown にする（画面のコピー・ダウンロードと、skakapo に渡す文字起こしで共通. time は時刻の書き方）. */
@@ -202,6 +205,7 @@ object MinutesStatus {
 /**
  * 録画. status は recording（録画中）/ saving（skawau へ保存中）/ saved / failed. fileUrl は skawau で開く URL.
  * mine は自分が録画したもの（再試行・削除ができる）. shared は skawau で共有した参加者の数.
+ * error は保存できなかった理由（errorCode から決まる文言. 前の版が残した行はコードが無い）.
  */
 final case class RecordingDto(id: UUID,
                               meetingId: Option[UUID],
@@ -215,7 +219,8 @@ final case class RecordingDto(id: UUID,
                               fileUrl: Option[String],
                               error: Option[String],
                               shared: Int,
-                              mine: Boolean) derives Encoder.AsObject, Decoder {
+                              mine: Boolean,
+                              errorCode: Option[String] = None) derives Encoder.AsObject, Decoder {
 
   /** 大きさの表示（1.5 MB・300 KB）. */
   def sizeText: String = if (bytes >= 1048576) f"${bytes / 1048576.0}%.1f MB" else s"${bytes / 1024} KB"

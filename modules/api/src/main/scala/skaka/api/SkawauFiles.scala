@@ -7,6 +7,7 @@ import io.circe.Json
 import io.circe.syntax.*
 import org.http4s.*
 import skaka.auth.SecretBox
+import skaka.core.ErrorCode
 import skaka.db.*
 
 import java.time.{Instant, ZoneId}
@@ -15,7 +16,7 @@ import java.util.UUID
 
 /**
  * skawau にファイルを置く（録画・議事録で共通）: 利用者の skawau のトークン、自分のルートの下のフォルダへのアップロード、中身の書き換え、
- * 会議に参加したメンバーとの共有. 失敗は利用者に見せる文言. zone は利用者のタイムゾーン（月ごとのフォルダの名前に使う）.
+ * 会議に参加したメンバーとの共有. 失敗はエラーコード（詳しい文はログにだけ出す）. zone は利用者のタイムゾーン（月ごとのフォルダの名前に使う）.
  */
 final class SkawauFiles(val client: SkawauClient,
                         links: SkawauStore,
@@ -23,12 +24,16 @@ final class SkawauFiles(val client: SkawauClient,
                         emails: (UUID, UUID) => IO[List[String]],
                         zone: UUID => IO[ZoneId] = _ => IO.pure(sbirds.http.TimeZones.DefaultZone)) {
 
-  type Res[A] = EitherT[IO, String, A]
+  type Res[A] = EitherT[IO, ErrorCode, A]
 
-  /** skawau の呼び出しの失敗を、利用者に見せる文言にする（401 なら連携を消す）. */
-  private def failure(userId: UUID)(e: (Int, String)): IO[String] = e match {
-    case (401, _) => links.deleteToken(userId).as("skawau との連携が切れています。設定の画面で連携し直してから、もう一度保存してください")
-    case (_, m) => IO.pure(s"skawau: $m")
+  /** skawau の呼び出しの失敗を、エラーコードにする（401 なら連携を消す. 相手の文言はログにだけ出す）. */
+  private def failure(userId: UUID)(e: (Int, String)): IO[ErrorCode] = e match {
+    case (401, _) => links.deleteToken(userId).as(ErrorCode.SkawauLinkExpired)
+    // 接続できなかった（理由は RemoteJson がログに出している）
+    case (502, SkawauFiles.Unreachable) => IO.pure(ErrorCode.SkawauUnreachable)
+    case (status, m) =>
+      val code = SkawauFiles.codeOf(status)
+      sbirds.observe.Log.report(code, s"user=$userId skawau $status: $m").as(code)
   }
 
   private def sk(userId: UUID)(r: IO[Either[(Int, String), Json]]): Res[Json] =
@@ -40,11 +45,11 @@ final class SkawauFiles(val client: SkawauClient,
 
   /** 利用者の skawau のトークン. */
   def token(userId: UUID): Res[String] =
-    EitherT.fromOptionF(links.token(userId), "skawau と連携していません。設定の画面で連携してから、もう一度保存してください")
+    EitherT.fromOptionF(links.token(userId), ErrorCode.SkawauNotLinked)
       .flatMap(enc =>
         EitherT.fromOption[IO](
           box.open(enc._1, links.table, userId),
-          "skawau のトークンを読めません（SECRET_KEY が変わりました）。連携し直してください"
+          ErrorCode.SkawauTokenUnreadable
         )
       )
 
@@ -58,9 +63,12 @@ final class SkawauFiles(val client: SkawauClient,
           mime: String): Res[UUID] =
     for {
       root <- sk(userId)(client.call(token, Method.GET, "/api/files/root"))
-      rootId <- EitherT.fromOption[IO](root.hcursor.downField("folder").get[UUID]("id").toOption, "skawau の応答を読めません")
+      rootId <- EitherT.fromOption[IO](
+        root.hcursor.downField("folder").get[UUID]("id").toOption,
+        ErrorCode.SkawauBadResponse
+      )
       node <- sk(userId)(client.put(token, rootId, folder, name, body, length, mime))
-      fileId <- EitherT.fromOption[IO](node.hcursor.get[UUID]("id").toOption, "skawau の応答を読めません")
+      fileId <- EitherT.fromOption[IO](node.hcursor.get[UUID]("id").toOption, ErrorCode.SkawauBadResponse)
     } yield fileId
 
   /** 置いたファイルの中身を書き換える（skawau に新しい版が残る）. ファイルが消されていれば None. */
@@ -92,4 +100,18 @@ final class SkawauFiles(val client: SkawauClient,
             ).map(_.count(identity))
         }
     }
+}
+
+object SkawauFiles {
+
+  /** 接続できなかったときの RemoteJson の文言. */
+  private val Unreachable = "skawau に接続できません"
+
+  /** skawau の応答の状態から、エラーコード. */
+  def codeOf(status: Int): ErrorCode = status match {
+    case 403 => ErrorCode.SkawauForbidden
+    case 413 => ErrorCode.SkawauFileTooLarge
+    case 507 => ErrorCode.SkawauQuotaExceeded
+    case _ => ErrorCode.SkawauSaveFailed
+  }
 }
