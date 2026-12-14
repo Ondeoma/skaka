@@ -21,7 +21,7 @@ final class SkawauFiles(val client: SkawauClient,
                         links: SkawauStore,
                         box: SecretBox,
                         emails: (UUID, UUID) => IO[List[String]],
-                        zone: UUID => IO[ZoneId] = _ => IO.pure(Zones.Default)) {
+                        zone: UUID => IO[ZoneId] = _ => IO.pure(sbirds.http.TimeZones.DefaultZone)) {
 
   type Res[A] = EitherT[IO, String, A]
 

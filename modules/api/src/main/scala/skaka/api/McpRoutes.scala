@@ -45,7 +45,7 @@ final class McpRoutes(api: HttpRoutes[IO], sessions: SessionAuth, publicUrl: Str
   // ------------------------------------------------------------------ 日時
 
   private final case class Ctx(call: Caller, me: MeDto) {
-    val zone: ZoneId = Zones.of(me.timezone)
+    val zone: ZoneId = sbirds.http.TimeZones.of(me.timezone)
     def today: LocalDate = LocalDate.now(zone)
   }
 

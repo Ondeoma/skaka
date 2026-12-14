@@ -39,11 +39,23 @@ class CoreSpec extends munit.FunSuite {
   }
 
   test("戻り先は同じサイトのパスだけ（他のサイトへ飛ばさない）") {
-    assertEquals(List("/r/abc", "/settings?x=1").map(SafePath.check), List(Some("/r/abc"), Some("/settings?x=1")))
+    assertEquals(
+      List("/r/abc", "/settings?x=1").map(p => SafePath.orElse(Some(p), "/d")),
+      List("/r/abc", "/settings?x=1")
+    )
     for p <-
-        List("//evil.example", "/\\evil.example", "/\tevil", "https://evil.example", "javascript:alert(1)", "", null)
+        List(
+          "//evil.example",
+          "/\\evil.example",
+          "/a\\b",
+          "/\tevil",
+          "https://evil.example",
+          "javascript:alert(1)",
+          "",
+          null
+        )
     do
-      assertEquals(SafePath.check(p), None, p)
+      assertEquals(SafePath.orElse(Option(p), "/d"), "/d", p)
     assertEquals(SafePath.orElse(Some("//x"), "/settings"), "/settings")
   }
 

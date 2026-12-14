@@ -6,7 +6,10 @@ import io.circe.Json
 import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.client.Client
-import org.http4s.headers.{`Content-Length`, `Content-Type`, Authorization}
+import org.http4s.headers.{`Content-Length`, `Content-Type`}
+import sbirds.auth.OAuthToken
+import sbirds.links.RemoteJson
+import skaka.core.ErrorCode
 
 import java.util.UUID
 
@@ -25,12 +28,13 @@ final case class SkawauConfig(url: String,
 final class SkawauClient(val cfg: SkawauConfig, http: Client[IO], upload: Client[IO]) {
 
   private def uri(path: String): Uri = Uri.unsafeFromString(cfg.internalUrl + path)
-  private def basic = Authorization(BasicCredentials(cfg.clientId, cfg.clientSecret))
+  private def basic = OAuthToken.basic(cfg.clientId, cfg.clientSecret)
   private def bearer(t: String) = RemoteJson.bearer(t)
 
-  private def send(c: Client[IO], req: Request[IO]): IO[Either[(Int, String), Json]] = RemoteJson.run(c, req, "skawau")
+  private def send(c: Client[IO], req: Request[IO]): IO[Either[(Int, String), Json]] =
+    RemoteJson.run(c, req, "skawau", ErrorCode.LinkBadGateway)
 
-  /** 認可コードをトークンに替える. (トークン, スコープ). */
+  /** 認可コードをトークンに替える. (トークン, スコープ. 応答に無ければ read). */
   def exchange(code: String, redirect: String, verifier: String): IO[Either[String, (String, List[String])]] = {
     val form = UrlForm(
       "grant_type" -> "authorization_code",
@@ -38,12 +42,9 @@ final class SkawauClient(val cfg: SkawauConfig, http: Client[IO], upload: Client
       "redirect_uri" -> redirect,
       "code_verifier" -> verifier
     )
-    send(http, Request[IO](Method.POST, uri("/oauth/token")).withEntity(form).putHeaders(basic)).map {
-      case Left((_, m)) => Left(m)
-      case Right(j) =>
-        j.hcursor.get[String]("access_token").toOption.toRight("skawau の応答を読めません")
-          .map(_ -> j.hcursor.get[String]("scope").getOrElse("read").split(' ').toList)
-    }
+    OAuthToken.send(http, uri("/oauth/token"), form, Some(basic)).map(_.map(t =>
+      t.access -> Option(t.scope).filter(_.nonEmpty).getOrElse("read").split(' ').toList
+    ))
   }
 
   def revoke(token: String): IO[Unit] =

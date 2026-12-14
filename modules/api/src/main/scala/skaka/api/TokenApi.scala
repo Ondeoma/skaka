@@ -5,6 +5,8 @@ import io.circe.Json
 import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.client.Client
+import sbirds.links.RemoteJson
+import skaka.core.ErrorCode
 
 /**
  * 利用者の API トークンで呼ぶ兄弟のサービス（skuaka・skakapo）. base は画面から開く URL、internal はこのサーバーから呼ぶ URL.
@@ -24,10 +26,10 @@ final class TokenApi(val service: String,
       case Left(e) => IO.pure(Left(500 -> e))
       case Right(u) =>
         val req = Request[IO](method, u).putHeaders(RemoteJson.bearer(token))
-        RemoteJson.run(http, body.fold(req)(req.withEntity(_)), service)
+        RemoteJson.run(http, body.fold(req)(req.withEntity(_)), service, ErrorCode.LinkBadGateway)
     }
 
   /** 本文をそのまま送る（ファイルのアップロードなど）. */
   def send(token: String, req: Request[IO]): IO[Either[(Int, String), Json]] =
-    RemoteJson.run(http, req.putHeaders(RemoteJson.bearer(token)), service)
+    RemoteJson.run(http, req.putHeaders(RemoteJson.bearer(token)), service, ErrorCode.LinkBadGateway)
 }

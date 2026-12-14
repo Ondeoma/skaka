@@ -7,6 +7,8 @@ import org.http4s.*
 import org.http4s.client.Client
 import org.http4s.headers.`Content-Type`
 import org.http4s.multipart.{Multiparts, Part}
+import sbirds.links.RemoteJson
+import skaka.core.ErrorCode
 
 final class WhisperClient(cfg: WhisperConfig, http: Client[IO], slots: Semaphore[IO], waiting: Ref[IO, Int])
   extends SpeechToText {
@@ -53,7 +55,12 @@ final class WhisperClient(cfg: WhisperConfig, http: Client[IO], slots: Semaphore
         }
       }
       .flatMap { req =>
-        RemoteJson.run(http, cfg.apiKey.fold(req)(k => req.putHeaders(RemoteJson.bearer(k))), "Whisper").map {
+        RemoteJson.run(
+          http,
+          cfg.apiKey.fold(req)(k => req.putHeaders(RemoteJson.bearer(k))),
+          "Whisper",
+          ErrorCode.LinkBadGateway
+        ).map {
           case Left(e) => Left(e)
           case Right(j) => Right(j.hcursor.get[String]("text").getOrElse(j.asString.getOrElse("")))
         }

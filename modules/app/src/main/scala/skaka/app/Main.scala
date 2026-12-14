@@ -104,7 +104,10 @@ object Main extends IOApp.Simple {
               sklinks,
               box,
               recs.participantEmails,
-              uid => users.find(uid).map(_.fold(Zones.Default)(u => Zones.of(u.timezone)))
+              uid =>
+                users.find(uid).map(_.fold(sbirds.http.TimeZones.DefaultZone)(u =>
+                  sbirds.http.TimeZones.of(u.timezone)
+                ))
             )
           )
         recorder <- skFiles.traverse(f => Recorder.resource(recs, sklinks, f, hub, notices))

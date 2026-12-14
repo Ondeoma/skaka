@@ -20,8 +20,7 @@ object Guard {
   }
 
   // IdP が http（開発環境など）のときは、そのアイコンの画像も許す（https の画像はもとから許している）
-  private val idpImg: String = sys.env.get("OIDC_ISSUER").flatMap(u => scala.util.Try(java.net.URI.create(u)).toOption)
-    .filter(u => u.getScheme == "http" && u.getAuthority != null).fold("")(u => s" http://${u.getAuthority}")
+  private val idpImg: String = sbirds.http.Spa.httpOrigin(sys.env.get("OIDC_ISSUER")).fold("")(" " + _)
 
   /**
    * 画面（index.html）の CSP. MediaPipe の WASM（wasm-unsafe-eval）、Worker の時計（blob:）、背景の画像（data:）、IdP のアバター（https:）を許す.

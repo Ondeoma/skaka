@@ -3,8 +3,7 @@ package skaka.api
 import cats.effect.*
 import org.http4s.*
 import org.http4s.headers.`WWW-Authenticate`
-import sbirds.http.{Csrf, Errors, RouteHelpers}
-import sbirds.shared.AppError
+import sbirds.http.{Csrf, RouteHelpers}
 import skaka.core.ErrorCode
 import skaka.db.*
 
@@ -16,12 +15,6 @@ trait RouteSupport extends RouteHelpers {
   protected def bodyInvalid: sbirds.shared.ErrorCode = ErrorCode.RequestBodyInvalid
 
   protected def sessions: SessionAuth
-
-  /** エラーの応答（コード付きでログに出る）. detail を省くとコードの既定の文言. */
-  protected def err(code: ErrorCode, detail: String | Null = null): IO[Response[IO]] =
-    Errors.respond(AppError(code, Option(detail)))
-
-  protected def fail(e: AppError): IO[Response[IO]] = Errors.respond(e)
 
   /** 画面からの更新の要求に付ける見出し. 他のサイトのフォームからは付けられない（CORS の事前確認が要る）ので CSRF を防げる. */
   private val csrf = Csrf.Policy.headerOnly("X-Skaka")
@@ -71,7 +64,7 @@ trait RouteSupport extends RouteHelpers {
   }
 
   /** 操作したユーザーを、トレース（スパンの属性）とこの中のログに載せる. */
-  private def as[A](u: User)(fa: IO[A]): IO[A] = sbirds.observe.Telemetry.withUser(u.id.toString, u.name)(fa)
+  private def as[A](u: User)(fa: IO[A]): IO[A] = withUser(u.id, u.name)(fa)
 
   /** 一覧の件数（limit. 1〜200、省くと 50）. */
   protected def limitParam(req: Request[IO]): Int =

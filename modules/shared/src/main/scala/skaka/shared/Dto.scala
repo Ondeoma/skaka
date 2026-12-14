@@ -9,13 +9,8 @@ import java.util.UUID
 // 省略できる項目（既定値のある項目）は、JSON で省いてもよい（ConfiguredCodec）.
 // 日時は ISO 8601 の UTC の文字列（2026-11-15T01:00:00Z）. 画面(Scala.js)で java.time を使わないため、文字列で持つ。
 
-/** ログイン・連携のあとに戻る先（同じサイトのパスだけ. 他のサイトへ飛ばされないよう、// や \・制御文字を含むものは断る）. */
-object SafePath {
-  def check(p: String): Option[String] =
-    Option(p).filter(s => s.startsWith("/") && !s.startsWith("//") && !s.exists(c => c == '\\' || c.isControl))
-
-  def orElse(p: Option[String], default: String = "/"): String = p.flatMap(check).getOrElse(default)
-}
+/** ログイン・連携のあとに戻る先（sbirds-lib. 同じサイトのパスだけ. // や \・制御文字を含むものは断る）. */
+export sbirds.shared.SafePath
 
 /** skuaka・skawau はそれぞれ連携する skuaka（カレンダー）・skawau（ファイル共有. 録画の保存先）の URL（連携しなければ None）. */
 /** transcription は文字起こし（Whisper）が使えるか、skakapo は議事録を頼む skakapo の URL. */
@@ -42,20 +37,9 @@ final case class MeDto(id: UUID,
   def brief: UserBrief = UserBrief(id, name, email, avatarUrl)
 }
 
-/** 保存できるアイコン（画像の種類と大きさの上限）. SVG はスクリプトを含められるので受け付けない. */
+/** 保存できるアイコンの大きさの上限（種類は sbirds.shared.ImageType.detect で確かめる. SVG は受け付けない）. */
 object AvatarImage {
   val MaxBytes = 1024 * 1024
-
-  /** 先頭のバイトから画像の種類を決める（PNG・JPEG・GIF・WebP 以外は None）. */
-  def detect(b: Array[Byte]): Option[String] = {
-    def at(i: Int, xs: Int*): Boolean = b.length >= i + xs.size &&
-      xs.zipWithIndex.forall((x, j) => (b(i + j) & 0xff) == x)
-    if (at(0, 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)) Some("image/png")
-    else if (at(0, 0xff, 0xd8, 0xff)) Some("image/jpeg")
-    else if (at(0, 0x47, 0x49, 0x46, 0x38)) Some("image/gif")
-    else if (at(0, 0x52, 0x49, 0x46, 0x46) && at(8, 0x57, 0x45, 0x42, 0x50)) Some("image/webp")
-    else None
-  }
 }
 
 final case class UpdateMeReq(name: Option[String], timezone: Option[String]) derives Encoder.AsObject, Decoder

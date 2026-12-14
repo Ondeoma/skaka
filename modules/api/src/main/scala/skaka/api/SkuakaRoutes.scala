@@ -63,7 +63,7 @@ final class SkuakaRoutes(d: ApiRoutes.Deps, roomRoutes: RoomRoutes) extends Rout
 
   private def enc(s: String): String = java.net.URLEncoder.encode(s, "UTF-8")
 
-  private def zone(u: User): ZoneId = Zones.of(u.timezone)
+  private def zone(u: User): ZoneId = sbirds.http.TimeZones.of(u.timezone)
 
   /** 予定に会議室を付ける: 場所に会議室の URL を入れる（場所があれば後ろに足す）. すでに付いていればその会議室. */
   def attach(u: User, eventId: UUID): Res[RoomDto] =

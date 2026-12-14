@@ -37,7 +37,7 @@ object UserCols {
 }
 
 /** ユーザー・セッション・ログイン途中の状態. */
-final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
+final class UserStore(xa: Transactor[IO]) extends SessionTxStore(xa) {
 
   private val cols = fr"app_user.id, app_user.sub, app_user.name, app_user.email," ++ UserCols.avatar("app_user") ++
     fr", app_user.timezone, app_user.disabled, app_user.avatar_version is not null"
@@ -119,16 +119,18 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
 
   /** claims: ログインしたときの LoginResult.sessionClaims（アプリの一覧・アカウントの確かめに要る項目だけ. 開発用のログインでは None）. */
   def createSession(hash: Array[Byte], userId: UUID, claims: Option[String], expires: Instant): IO[Unit] = tx(
-    sql"insert into session (token_hash, user_id, sso_claims, expires_at) values ($hash, $userId, $claims, $expires)".update.run.void
+    sessions.create(hash, userId, expires, claims)
   )
 
   /** 有効なセッションの持ち主（無効にされた・IdP で止めた人は None. 1回の問い合わせで引く）. */
   def findSession(hash: Array[Byte], now: Instant): IO[Option[User]] = tx(
-    (fr"select" ++ cols ++ fr"""from session join app_user on app_user.id = session.user_id
-          where session.token_hash = $hash and session.expires_at > $now and not app_user.disabled
-            and app_user.idp_revoked_at is null""").query[
-      User
-    ].option
+    sessions.owner[User](
+      hash,
+      now,
+      cols,
+      Some(fr"not app_user.disabled and app_user.idp_revoked_at is null"),
+      alias = "app_user"
+    )
   )
 
   /** ids のうち、有効な（無効にされていない・IdP で止めていない）利用者. */
@@ -156,19 +158,8 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
   /** IdP と照らし合わせる利用者の sub（開発用のログインは除く. 止めた人も含める）. */
   def oidcSubs: IO[List[String]] = tx(idp.subs())
 
-  /** セッションに持った項目（OIDC でログインしたとき. AppNames.fromStored で読む）. */
-  def sessionClaims(hash: Array[Byte]): IO[Option[String]] =
-    tx(sql"select coalesce(sso_claims, id_token) from session where token_hash = $hash".query[Option[
-      String
-    ]].option.map(_.flatten))
-
-  /** セッションを消す. */
-  def deleteSession(hash: Array[Byte]): IO[Unit] =
-    tx(sql"delete from session where token_hash = $hash".update.run.void)
-
   /** 期限の切れたセッション・ログイン途中の状態と、失効・期限切れから 30 日たった API トークンを消す. */
-  def purgeExpired(now: Instant): IO[Unit] = tx(sql"delete from session where expires_at < $now".update.run *>
-    sql"delete from login_state where created_at < now() - interval '1 hour'".update.run *>
+  def purgeExpired(now: Instant): IO[Unit] = tx(sessions.purge(now) *>
     sql"delete from oauth_state where expires_at < $now".update.run *>
     sql"""delete from api_token where revoked_at < $now - interval '30 days'
             or expires_at < $now - interval '30 days'""".update.run.void)
@@ -218,17 +209,5 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
       .query[(User, UUID, String, Option[String])].option.flatTap(_.traverse_((_, id, _, _) =>
         sql"update api_token set last_used_at = $now where id = $id and (last_used_at is null or last_used_at < $now - interval '1 minute')".update.run
       ))
-  )
-
-  // ---------------------------------------------------------------- ログイン途中の状態（OIDC）
-
-  def saveLoginState(state: String, verifier: String, nonce: String, returnTo: String): IO[Unit] = tx(
-    sql"insert into login_state (state, verifier, nonce, return_to) values ($state, $verifier, $nonce, $returnTo)".update.run.void
-  )
-
-  /** 取り出して消す（1回だけ・15分以内）. */
-  def takeLoginState(state: String): IO[Option[(String, String, String)]] = tx(
-    sql"""delete from login_state where state = $state and created_at > now() - interval '15 minutes'
-          returning verifier, nonce, return_to""".query[(String, String, String)].option
   )
 }

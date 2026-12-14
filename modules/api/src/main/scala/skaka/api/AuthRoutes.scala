@@ -149,13 +149,9 @@ final class AuthRoutes(d: ApiRoutes.Deps) extends RouteSupport {
 
   private def putMeAvatar(req: Request[IO]): IO[Response[IO]] =
     authed(req) { u =>
-      req.body.take(AvatarImage.MaxBytes + 1L).compile.to(Array).flatMap { data =>
-        if data.length > AvatarImage.MaxBytes then err(ErrorCode.AvatarTooLarge)
-        else
-          AvatarImage.detect(data).fold(err(ErrorCode.AvatarTypeUnsupported)) { ct =>
-            users.saveAvatar(u.id, ct, data) *> me(u)
-          }
-      }
+      withImage(req, AvatarImage.MaxBytes, ErrorCode.AvatarTooLarge, ErrorCode.AvatarTypeUnsupported)((ct, data) =>
+        users.saveAvatar(u.id, ct, data) *> me(u)
+      )
     }
 
   private def deleteMeAvatar(req: Request[IO]): IO[Response[IO]] =
@@ -163,17 +159,7 @@ final class AuthRoutes(d: ApiRoutes.Deps) extends RouteSupport {
 
   private def getUserAvatar(req: Request[IO], id: UUID): IO[Response[IO]] =
     authed(req) { _ =>
-      users.avatar(id).flatMap {
-        case None => err(ErrorCode.AvatarNotFound)
-        case Some((ct, data)) =>
-          // JSON の変換が優先されないよう、バイト列のまま返す
-          IO.pure(Response[IO](Status.Ok).withBodyStream(fs2.Stream.emits(data)).putHeaders(
-            headers.`Content-Type`(MediaType.unsafeParse(ct)),
-            "Cache-Control" -> "private, max-age=31536000, immutable",
-            "X-Content-Type-Options" -> "nosniff",
-            "Content-Security-Policy" -> "default-src 'none'"
-          ))
-      }
+      users.avatar(id).flatMap(imageOr(_, ErrorCode.AvatarNotFound))
     }
 
   private def getUsers(req: Request[IO]): IO[Response[IO]] =
@@ -232,10 +218,10 @@ final class AuthRoutes(d: ApiRoutes.Deps) extends RouteSupport {
    * shown は画面に出す文言（省くとコードの既定の文言）、logged はログだけに出す詳細.
    */
   private def page(code: ErrorCode, shown: String | Null = null, logged: String | Null = null): IO[Response[IO]] = {
-    val esc = (s: String) => s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    val esc = sbirds.shared.Html.escape
     val title = "ログインできませんでした"
     val msg = Option(shown).getOrElse(code.message)
-    Errors.log(AppError(code, Option(logged).orElse(Option(shown)))) *> IO.pure(TextResponse(
+    Errors.log(AppError(code, Option(logged).orElse(Option(shown)))) *> IO.pure(sbirds.http.HttpParts.text(
       Status.fromInt(code.status).getOrElse(Status.InternalServerError),
       s"""<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${esc(
           title

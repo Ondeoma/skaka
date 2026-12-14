@@ -961,7 +961,7 @@ class FlowSpec extends munit.CatsEffectSuite {
   test("守り: 本文の大きさの上限・セキュリティのヘッダー・ログアウトの CSRF・メッセージの連投") {
     val echo = Guard(HttpRoutes.of[IO] {
       case req @ POST -> Root / "api" / "echo" => req.bodyText.compile.string.flatMap(t => Ok(t.length.toString))
-      case GET -> Root / "page" => IO.pure(TextResponse(Status.Ok, "<p>hi</p>", MediaType.text.html))
+      case GET -> Root / "page" => IO.pure(sbirds.http.HttpParts.text(Status.Ok, "<p>hi</p>", MediaType.text.html))
     }).orNotFound
     val big = "x" * (Guard.MaxBody.toInt + 1)
     for {

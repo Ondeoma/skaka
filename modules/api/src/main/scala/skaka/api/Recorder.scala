@@ -40,7 +40,7 @@ final class Recorder private (store: RecordingStore,
   private def stamp(at: Instant, tz: String): String =
     DateTimeFormatter.ofPattern(
       "yyyy-MM-dd HH-mm"
-    ).withZone(Zones.of(tz)).format(at)
+    ).withZone(sbirds.http.TimeZones.of(tz)).format(at)
 
   /**
    * 録画を始める（会議に主催者として入っている人だけ. 1つの会議室で同時に1つ. 1人も同時に1つ）.

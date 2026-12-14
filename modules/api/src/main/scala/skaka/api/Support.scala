@@ -50,22 +50,6 @@ object OAuthPaths {
   }
 }
 
-/** 文字列の応答（JSON 以外. circe の EntityEncoder に取られないよう明示する）. */
-object TextResponse {
-  def apply(status: Status, body: String, media: MediaType = MediaType.text.plain): Response[IO] =
-    Response[IO](status).withEntity(body)(using EntityEncoder.stringEncoder).withContentType(headers.`Content-Type`(
-      media,
-      Charset.`UTF-8`
-    ))
-}
-
-/** タイムゾーン（利用者の設定の値. 読めなければ日本時間）. */
-object Zones {
-  val Default: java.time.ZoneId = java.time.ZoneId.of("Asia/Tokyo")
-
-  def of(tz: String): java.time.ZoneId = scala.util.Try(java.time.ZoneId.of(tz)).getOrElse(Default)
-}
-
 /** 日時の文字列の読み取り（ISO 8601. 読めなければ None）. */
 object Dates {
   def instant(s: String): Option[java.time.Instant] = scala.util.Try(java.time.Instant.parse(s.trim)).toOption
