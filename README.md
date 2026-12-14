@@ -120,7 +120,7 @@ Docker: `scripts/dist.sh` のあと `docker build -f deploy/docker/app.Dockerfil
 | `OIDC_SCOPES` | 要求するスコープ（既定 `openid profile email`） |
 | `OIDC_GROUPS_CLAIM` / `OIDC_ALLOWED_GROUPS` | 所属グループのクレーム名（既定 `groups`）と、ログインを許すグループ（カンマ区切り. 未設定ならだれでも） |
 | `SESSION_DAYS` | ログインの有効日数（既定 14） |
-| `ICE_SERVERS` | WebRTC の STUN・TURN（JSON. 既定 `[{"urls":["stun:stun.l.google.com:19302"]}]`. 既定のままだと参加者の IP が Google の公開 STUN に届くので、社内の STUN があれば指定する） |
+| `ICE_SERVERS` | WebRTC の STUN・TURN（JSON. 例 `[{"urls":["stun:turn.example.com:3478"]}]`. 既定は空で、外部の公開 STUN は使わない. 会議はメッシュなので、本番では自前の STUN か TURN（下）が無いと NAT の向こうの参加者とつながらない. どちらも無いと起動のときに警告を出す） |
 | `TURN_URLS` / `TURN_SECRET` / `TURN_TTL_HOURS` | TURN サーバー（coturn の `use-auth-secret`）. 入室が決まった参加者ごとに一時的な認証情報を作る（既定 12 時間有効. ゲストは 3 時間まで. 待機室の人には渡さない） |
 | `SKUAKA_URL` | 連携する skuaka の URL（未設定なら連携の機能を出さない） |
 | `SECRET_KEY` | skuaka・skawau・skakapo のトークンを DB に暗号化して保存する鍵（32 文字以上の乱数. 必須. 開発用のログインのときだけ省ける. 入れ替えるときは前の値を `SECRET_KEY_PREVIOUS` に入れる） |

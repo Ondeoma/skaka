@@ -332,13 +332,13 @@ class FlowSpec extends munit.CatsEffectSuite {
       _ = assertEquals((en.name, en.me, en.guestAccess), ("週次", None, true))
       // ログインしていない人には、持ち主のメールアドレスを見せない
       _ = assertEquals((en.owner.name, en.owner.email), ("主催 花子", None))
-      // ICE サーバー（STUN と、一時的な TURN の認証情報）は、入室が決まったとき（Welcome）に渡す
+      // ICE サーバー（一時的な TURN の認証情報. 既定では外部の公開 STUN は渡さない）は、入室が決まったとき（Welcome）に渡す
       ja <- join(Some(a), r.code)
       ca <- connect(ja.ticket)
       me <- ca.await { case ServerMsg.Welcome(self, peers, _, _, _, _, _, ice) => (self, peers, ice) }
       _ = assertEquals((me._1.host, me._2), (true, Nil))
-      _ = assertEquals(me._3.size, 2)
-      _ = assert(me._3(1).username.exists(_.endsWith(s":${me._1.userId.get}")) && me._3(1).credential.nonEmpty)
+      _ = assertEquals(me._3.size, 1)
+      _ = assert(me._3(0).username.exists(_.endsWith(s":${me._1.userId.get}")) && me._3(0).credential.nonEmpty)
       // 切符は1回だけ
       again <- fixture().hub.connect(ja.ticket)
       _ = assertEquals(again, None)

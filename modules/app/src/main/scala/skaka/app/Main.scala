@@ -77,9 +77,10 @@ object Main extends IOApp.Simple {
         _ <- Resource.eval(IO.whenA(
           ended > 0
         )(sbirds.observe.Log.println(s"[skaka] closed $ended meeting(s) left open by the previous run")))
+        _ <- Resource.eval(cfg.api.ice.warning.traverse_(w => sbirds.observe.Log.println(s"[skaka] WARNING: $w")))
         skuaka = cfg.skuakaUrl.map(SkuakaClient(_, http))
         links = new LinkStore(xa)
-        pushStore = new sbirds.push.PushStore(xa)
+        pushStore = new sbirds.push.PushStore(xa, cfg.secretKey.map(_ => box.lib))
         push <- Resource.eval(sbirds.push.PushService.create(pushStore, http, cfg.api.publicUrl, "skaka"))
         notices = Notices(push, users, links, skuaka, box)
         hub <- Hub.resource(rooms, meetings, notices, cfg.api.ice, cfg.whisper.isDefined, users.activeIds)

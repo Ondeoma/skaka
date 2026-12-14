@@ -45,12 +45,10 @@ object Guard {
     ).mkString("; ")
   }
 
-  /** どの応答にも付けるヘッダー（HTML には X-Frame-Options と CSP も. 応答が自分で付けた CSP はそのまま）. */
+  /** どの応答にも付けるヘッダー（X-Frame-Options・CSP を含む. 応答が自分で付けたものはそのまま）. */
   val headers: SecurityHeaders.Policy = SecurityHeaders.Policy(
     referrer = Some("same-origin"),
-    csp = Some(PageCsp),
-    cspHtmlOnly = true,
-    frameOptionsHtmlOnly = true
+    csp = Some(PageCsp)
   )
 
   /** 本文が上限を超えた要求は 413 で断り（Content-Length がなく chunked で送られても、超えたところで止める）、応答にヘッダーを付ける. */
