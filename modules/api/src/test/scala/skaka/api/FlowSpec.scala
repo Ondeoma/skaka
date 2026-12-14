@@ -1277,6 +1277,58 @@ class FlowSpec extends munit.CatsEffectSuite {
     }
   }
 
+  test("保存の期限: チャット・文字起こしは会議の終わり、議事録は作った時刻で古いものだけを消す. 期限なしなら消さない") {
+    Database.transactor(dbCfg).use { xa =>
+      val store = new RetentionStore(xa)
+      val now = java.time.Instant.now()
+      def ago(d: Int) = now.minus(d.toLong, java.time.temporal.ChronoUnit.DAYS)
+      val (u, room) = (UUID.randomUUID(), UUID.randomUUID())
+      val (old, recent, live) = (UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID())
+      def meeting(id: UUID, start: java.time.Instant, end: Option[java.time.Instant]) =
+        sql"insert into meeting (id, room_id, started_at, ended_at) values ($id, $room, $start, $end)".update.run
+      // チャットは n 件（1 回に消す件数より多くても全部消えることを確かめる）・文字起こしは 1 行
+      def records(m: UUID, n: Int, at: java.time.Instant) =
+        sql"""insert into chat_message (id, meeting_id, name, body, created_at)
+               select gen_random_uuid(), $m, '話者', 'チャット', $at from generate_series(1, $n)""".update.run *>
+          sql"""insert into transcript_line (id, meeting_id, name, body, spoken_at)
+                 values (${UUID.randomUUID()}, $m, '話者', '文字起こし', $at)""".update.run
+      def minutes(m: UUID, status: String, at: java.time.Instant) =
+        sql"""insert into minutes (id, meeting_id, user_id, session_id, session_url, title, status, created_at, updated_at)
+               values (${UUID.randomUUID()}, $m, $u, ${UUID.randomUUID()}, 'http://skakapo.test/s', '議事録', $status, $at, $at)"""
+          .update.run
+      def count(table: String, m: UUID) =
+        (fr"select count(*) from" ++ doobie.Fragment.const(table) ++ fr"where meeting_id = $m").query[Int].unique
+      def counts = List(old, recent, live).traverse(m =>
+        (count("chat_message", m), count("transcript_line", m), count("minutes", m)).tupled
+      ).transact(xa)
+      for {
+        _ <-
+        (sql"insert into app_user (id, sub, name) values ($u, ${"dev:retention-" + u}, '期限 太郎')".update.run *>
+          sql"insert into room (id, code, owner_id, name) values ($room, ${"ret-" + room}, $u, '期限の確かめ')".update.run *>
+          meeting(old, ago(40), Some(ago(40))) *> meeting(recent, ago(40), Some(ago(5))) *>
+          meeting(live, ago(60), None) *>
+          records(old, RetentionStore.Batch + 1, ago(40)) *> records(recent, 2, ago(40)) *> records(live, 2, ago(60)) *>
+          minutes(old, "done", ago(40)) *> minutes(old, "running", ago(40)) *> minutes(recent, "done", ago(5)) *>
+          minutes(live, "failed", ago(31))).transact(xa)
+        // 期限なし（既定）: 何も消さない
+        none <- store.purge(RetentionPolicy(), now)
+        _ = assertEquals(none, RetentionResult(0, 0, 0))
+        // 文字起こしだけ 30 日: チャット・議事録は残る
+        t <- store.purge(RetentionPolicy(transcriptDays = Some(30)), now)
+        _ = assertEquals(t, RetentionResult(0, 1, 0))
+        // 全部 30 日: 40 日前に終わった会議のチャット（Batch を超える件数も）と、30 日より前に作った議事録（作っている途中を除く）
+        all <- store.purge(RetentionPolicy(Some(30), Some(30), Some(30)), now)
+        _ = assertEquals(all, RetentionResult(RetentionStore.Batch + 1, 0, 2))
+        left <- counts
+        _ = assertEquals(left, List((0, 0, 1), (2, 1, 1), (2, 1, 0)))
+        // 会議そのものは消さない
+        ms <- sql"select count(*) from meeting where room_id = $room".query[Int].unique.transact(xa)
+        _ = assertEquals(ms, 3)
+        _ <- sql"delete from app_user where id = $u".update.run.transact(xa)
+      } yield ()
+    }
+  }
+
   test("連携のトークン: 前の形（IV + 暗号文の生のバイト列）は起動の書き直しで v2 になり、同じ値として読める. 別の利用者・表に写すと開けない") {
     val box = new SecretBox(TestKey)
     Database.transactor(dbCfg).use { xa =>

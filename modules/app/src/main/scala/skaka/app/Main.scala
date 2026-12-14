@@ -29,7 +29,8 @@ final case class AppConfig(port: Int,
                            secretKeyPrevious: List[String],
                            skawau: Option[SkawauConfig],
                            whisper: Option[WhisperConfig] = None,
-                           skakapo: Option[SkakapoConfig] = None)
+                           skakapo: Option[SkakapoConfig] = None,
+                           retention: RetentionPolicy = RetentionPolicy())
 
 object Main extends IOApp.Simple {
 
@@ -134,6 +135,8 @@ object Main extends IOApp.Simple {
         // 定期処理を複数台のうち1ノードだけで動かすリース（ノードの名前は NODE_ID か、ホスト名と乱数）
         lock = new JobLock(xa, sbirds.http.Env.nodeId)
         _ <- purgeLoop(users, lock).background
+        // 保存の期限を過ぎたチャット・文字起こし・議事録を消す（期限を設定したときだけ）
+        _ <- retentionLoop(new RetentionStore(xa), cfg.retention, lock).background
         // 連携のトークンを今の鍵の v2 に書き直す（JobLock で 1 台だけ. SECRET_KEY が無い開発用の仮の鍵では、どれも開けないので動かさない）
         _ <-
           cfg.secretKey.traverse_(_ => sbirds.http.SecretRewrap.run(xa, lock, box.lib)(TokenLinks.columns)).background
@@ -227,6 +230,26 @@ object Main extends IOApp.Simple {
     Periodic.run(1.minute, 1.hour, ErrorCode.PurgeFailed)(lock.exclusive("purge", 50.minutes)(
       IO.realTimeInstant.flatMap(users.purgeExpired).void
     )).void
+
+  /**
+   * 保存の期限を過ぎた会議の記録を消す（全ノードを通して 1 日 1 回. 1 時間ごとに見て、止まったノードの分はほかのノードが引き継ぐ）.
+   * 期限を1つも設定していなければ動かさない. 消した件数はログに出す.
+   */
+  private def retentionLoop(store: RetentionStore, policy: RetentionPolicy, lock: JobLock): IO[Unit] =
+    if !policy.enabled then IO.unit
+    else
+      sbirds.observe.Log.println(
+        s"[skaka] retention: chat ${days(policy.chatDays)}, transcript ${days(policy.transcriptDays)}, minutes ${days(policy.minutesDays)}"
+      ) *>
+        Periodic.run(5.minutes, 1.hour, ErrorCode.RetentionFailed)(lock.once("retention", 1.day)(
+          IO.realTimeInstant.flatMap(store.purge(policy, _)).flatMap(r =>
+            sbirds.observe.Log.println(
+              s"[skaka] retention: deleted ${r.chat} chat message(s), ${r.transcript} transcript line(s), ${r.minutes} minutes"
+            )
+          )
+        )).void
+
+  private def days(d: Option[Int]): String = d.fold("keep")(n => s"$n day(s)")
 
   /** ビルド済みの画面の配信. 存在しないパスは index.html（SPA）. */
   private def spa(dir: String, names: Request[IO] => IO[Map[String, String]]): HttpRoutes[IO] =

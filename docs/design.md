@@ -30,6 +30,8 @@ skuaka と同じ（兄弟のシステムで揃えている）.
   （チームの中の会議室. ゲストを受け付けない会議室は、ログインしていない人には名前も見せない）. URL が漏れたら、持ち主が会議室の設定で作り直せる
   （`POST /api/rooms/{code}/code`）. 待機室を使う会議室では、入っている人の一覧（`/live`）は持ち主と入っている人にだけ見せる.
 - 会議（`meeting`）は、会議室に最初の人が入ってから最後の人が出るまで. 参加者の出入り（`meeting_participant`）と全員宛のチャット（`chat_message`）を残す.
+- 保存の期限（`CHAT_RETENTION_DAYS`・`TRANSCRIPT_RETENTION_DAYS`・`MINUTES_RETENTION_DAYS`. 既定は期限なし）を設定すると、1 日 1 回（`JobLock.once`）期限を過ぎたものを消す（`RetentionStore`）.
+  チャット・文字起こしは会議が終わった時刻（`meeting.ended_at`）、議事録は作った時刻（`minutes.created_at`. 作っている途中は除く）で古さを決める. 会議と参加者の出入りは消さない.
   個別のメッセージは残さない. 起動したときに、前に動いていたときの終わっていない会議を終える.
 - 入る: `POST /api/rooms/{code}/join` で切符（ランダム・1回だけ・2分）をもらい、`GET /ws/{ticket}` の WebSocket につなぐ.
   切符にすることで、WebSocket の接続に Cookie の確認・CSRF の確認を持ち込まない（切符の発行は `X-Skaka` 付きの POST）. API トークンでは入れない.

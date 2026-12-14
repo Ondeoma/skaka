@@ -149,6 +149,7 @@ enum ErrorCode(val code: String, val status: Int, val message: String) extends s
   case MeetingNoticeFailed extends ErrorCode("SKAKA-9006", 500, "会議の開始を知らせられませんでした")
   case OidcDiscoveryFailed extends ErrorCode("SKAKA-9007", 503, "OIDC の discovery に失敗しました。ログインのときにもう一度試します")
   case McpToolFailed extends ErrorCode("SKAKA-9008", 500, "MCP のツールの実行に失敗しました")
+  case RetentionFailed extends ErrorCode("SKAKA-9010", 500, "保存の期限を過ぎた会議の記録を消せませんでした")
 }
 
 object ErrorCode {

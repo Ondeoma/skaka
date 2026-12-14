@@ -16,6 +16,14 @@ object Config {
   private val oauthItemError =
     "OAUTH_CLIENTS の各要素には id・secret（16文字以上）・redirectUri（https://）を指定してください（scopes は read・write）"
 
+  /** 保存の期限の日数（未設定・0 は期限なし. 負の数・数でないものは起動を止める）. */
+  private def retentionDays(name: String): Either[String, Option[Int]] = opt(name) match {
+    case None => Right(None)
+    case Some(v) =>
+      v.toIntOption.filter(_ >= 0).toRight(s"$name は 0 以上の日数で指定してください（0・未設定は期限なし）")
+        .map(Some(_).filter(_ > 0))
+  }
+
   def load: IO[AppConfig] = IO.fromEither(
     (for {
       dbUrl <- required("DATABASE_URL")
@@ -70,6 +78,10 @@ object Config {
         case (None, None, None) => Right(None)
         case _ => Left("skawau と連携するときは SKAWAU_URL・SKAWAU_CLIENT_ID・SKAWAU_CLIENT_SECRET を設定してください")
       }
+      // チャット・文字起こし・議事録の保存の期限（skaka.db.RetentionPolicy）
+      chatDays <- retentionDays("CHAT_RETENTION_DAYS")
+      transcriptDays <- retentionDays("TRANSCRIPT_RETENTION_DAYS")
+      minutesDays <- retentionDays("MINUTES_RETENTION_DAYS")
     } yield AppConfig(
       port = int("HTTP_PORT").getOrElse(8080),
       bindHost = bind,
@@ -105,7 +117,8 @@ object Config {
           opt("SKAKAPO_INTERNAL_URL").getOrElse(u).stripSuffix("/"),
           opt("SKAKAPO_REQUEST_TYPE").getOrElse("other")
         )
-      )
+      ),
+      retention = skaka.db.RetentionPolicy(chatDays, transcriptDays, minutesDays)
     )).left.map(new IllegalArgumentException(_))
   )
 }

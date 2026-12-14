@@ -134,6 +134,7 @@ Docker: `scripts/dist.sh` のあと `docker build -f deploy/docker/app.Dockerfil
 | `WHISPER_LANGUAGE` / `WHISPER_API_KEY` / `WHISPER_CONCURRENCY` / `WHISPER_PROMPT` | 言語（既定 `ja`）・API キー（要るサーバーだけ. Bearer で送る）・同時に送る数（既定 2）・認識のヒントにする文（社名・用語など） |
 | `SKAKAPO_URL` | 議事録・要約を頼む skakapo の URL（未設定なら議事録の機能を出さない） |
 | `SKAKAPO_INTERNAL_URL` / `SKAKAPO_REQUEST_TYPE` | このサーバーから見た skakapo の URL（既定は `SKAKAPO_URL`）・議事録を頼むときの依頼の種類（項目 `title`・`description` を持つもの. 既定 `other`） |
+| `CHAT_RETENTION_DAYS` / `TRANSCRIPT_RETENTION_DAYS` / `MINUTES_RETENTION_DAYS` | チャット・文字起こし・議事録を残す日数（未設定・0 は期限なしで消さない. 既定）. 設定すると、期限を過ぎたものを 1 日 1 回消す（複数台でも 1 ノードだけ. 消した件数はログの `[skaka] retention:`）. 古いとみなす基準は、チャット・文字起こしは会議が終わった時刻（会議中のものは消さない）、議事録は作った時刻（作っている途中のものは消さない. skawau に置いたファイルは消さない）. 会議の履歴（いつ・誰が入ったか）は残る |
 | `OAUTH_CLIENTS` | skaka を使う外部のサービス（skuaka）. `[{"id":"skuaka","secret":"…（16文字以上）","redirectUri":"https://…/api/integrations/skaka/callback","name":"skuaka","scopes":["read","write"]}]`. 発行したトークンで呼べるのは、会議室の作成（`POST /api/rooms`）・予定の写しの更新（`PUT /api/rooms/{コード}/event`）・`GET /api/me` だけ |
 | `RATE_LIMIT_AUTH` / `RATE_LIMIT_PUBLIC` | IP ごとの1分あたりの回数の上限。ログインと OAuth の認可の画面（`/auth/…`・`/oauth/authorize`、既定 20）と、OAuth のトークンの発行・失効（`/oauth/token`・`/oauth/revoke`）・ログインなしで使える会議室の入口（`/api/rooms/{コード}/entry`・`join`）（既定 120）。0 で制限しない。超えたら 429 |
 | `TRUSTED_PROXIES` | リバースプロキシの IP か CIDR（カンマ区切り）。そこから来た要求だけ `X-Forwarded-For` から利用者の IP を読む。未設定なら直接つないできた相手の IP で数える（リバースプロキシの後ろに置くときは必ず設定する） |
