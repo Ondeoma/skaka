@@ -8,6 +8,7 @@ import doobie.implicits.*
 import org.http4s.*
 import org.http4s.ember.client.EmberClientBuilder
 import org.http4s.ember.server.EmberServerBuilder
+import sbirds.http.ServerTls.buildWithTls
 import skaka.api.*
 import sbirds.auth.{Crypto, IdpDirectory, OidcClient, OidcConfig}
 import skaka.auth.SecretBox
@@ -180,7 +181,8 @@ object Main extends IOApp.Simple {
           .withHttpWebSocketApp(ws =>
             traced(Errors.handle((SignalRoutes(hub, ws) <+> all).orNotFound, ErrorCode.Unexpected))
           )
-          .build
+          // HTTP_TLS_CERT_FILE・HTTP_TLS_KEY_FILE があれば TLS で待ち受ける（sbirds-lib の ServerTls. 無ければ build と同じ）
+          .buildWithTls
         _ <- Resource.eval(sbirds.observe.Log.println(s"[skaka] listening on :${cfg.port} (${cfg.api.publicUrl})"))
       } yield ()).useForever
     } yield ()
