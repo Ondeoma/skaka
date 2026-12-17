@@ -8,7 +8,10 @@ import skaka.db.*
 /** アプリのルートをまとめる（REST API・会議の WebSocket・MCP）. MCP は REST API をトークンで内部から呼ぶ. */
 object ApiRoutes {
 
-  /** recorder は skawau（録画の保存先）、stt は Whisper（文字起こし）、minutes は skakapo（議事録）を設定したときだけ. */
+  /**
+   * recorder は skawau（録画の保存先）、stt は Whisper（文字起こし）、minutes は skakapo（議事録）を設定したときだけ.
+   * mcpOAuth は sruru につないでいるときだけ（Claude Code などが OAuth で MCP を使う）.
+   */
   final case class Deps(oidc: Option[sbirds.auth.OidcClient],
                         users: UserStore,
                         rooms: RoomStore,
@@ -25,7 +28,8 @@ object ApiRoutes {
                         idp: sbirds.auth.IdpDirectory,
                         recorder: Option[Recorder] = None,
                         stt: Option[SpeechToText] = None,
-                        minutes: Option[MinutesService] = None)
+                        minutes: Option[MinutesService] = None,
+                        mcpOAuth: Option[sbirds.mcp.McpServer.OAuthResource] = None)
 
   /** REST API と MCP（WebSocket は SignalRoutes）. */
   def apply(d: Deps): HttpRoutes[IO] = {
@@ -36,6 +40,6 @@ object ApiRoutes {
       new OAuthRoutes(d.oauth, d.cfg.oauthClients, d.sessions, d.cfg).routes <+>
       d.minutes.fold(HttpRoutes.empty[IO])(new MinutesRoutes(_, d.sessions).routes) <+>
       d.stt.fold(HttpRoutes.empty[IO])(new SpeechRoutes(d.hub, _, d.sessions).routes)
-    rest <+> new McpRoutes(rest, d.sessions, d.cfg.publicUrl, d.cfg.version).routes
+    rest <+> new McpRoutes(rest, d.sessions, d.cfg.publicUrl, d.cfg.version, d.mcpOAuth).routes
   }
 }

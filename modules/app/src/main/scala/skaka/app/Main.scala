@@ -63,7 +63,9 @@ object Main extends IOApp.Simple {
         users = new UserStore(xa)
         rooms = new RoomStore(xa, users)
         meetings = new MeetingStore(xa)
-        sess = new SessionAuth(users, cfg.api)
+        // MCP の OAuth（sruru が resource を指定されて出した JWT）. リソースの URL は sruru のアプリの「MCP のリソースの URL」と同じ値
+        mcpResource = cfg.api.publicUrl.stripSuffix("/") + "/mcp"
+        sess = new SessionAuth(users, cfg.api, oidc.map(new sbirds.auth.McpAccessTokens(_, mcpResource)))
         _ <- Resource.eval(IO.whenA(
           oidc.isEmpty
         )(sbirds.observe.Log.println("[skaka] WARNING: OIDC が未設定です。開発用のログイン（DEV_LOGIN）を使います。本番では使わないでください")))
@@ -165,7 +167,10 @@ object Main extends IOApp.Simple {
             directory,
             recorder,
             stt,
-            minutes
+            minutes,
+            cfg.oidc.map(o =>
+              sbirds.mcp.McpServer.OAuthResource(mcpResource, o.issuer, List("skaka:read", "skaka:write"))
+            )
           )) <+> RumRoutes.routes <+> new PushRoutes(pushStore, push, sess).routes
         // ログイン・OAuth の認可は IP ごとに回数を制限する（本文の上限・ヘッダーの内側）
         limited = RateLimit(app, cfg.api.rateLimit)

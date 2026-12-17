@@ -64,6 +64,12 @@ final class UserStore(xa: Transactor[IO]) extends SessionTxStore(xa) {
 
   def find(id: UUID): IO[Option[User]] = tx(findC(id))
 
+  /** IdP の sub の、使える利用者（無効・IdP で停止中は除く）。MCP の OAuth のトークンの持ち主を引く。 */
+  def usableBySub(sub: String): IO[Option[User]] =
+    tx((fr"select" ++ cols ++ fr"from app_user where app_user.sub = $sub and" ++ UserCols.usable("app_user")).query[
+      User
+    ].option)
+
   def findC(id: UUID)
     : ConnectionIO[Option[User]] = (fr"select" ++ cols ++ fr"from app_user where id = $id").query[User].option
 

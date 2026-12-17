@@ -21,10 +21,15 @@ import scala.util.Try
 
 /**
  * MCP（Model Context Protocol）のサーバー. POST /mcp に JSON-RPC を送る（Streamable HTTP. 応答は JSON で、SSE は使わない）.
- * 認証は API トークン（Bearer）だけ. 各ツールは REST API をそのトークンで内部から呼ぶので、権限は REST API と同じになる.
+ * 認証は API トークン（Bearer）か、sruru が OAuth で出したアクセストークン. 各ツールは REST API をそのトークンで内部から呼ぶので、権限は REST API と同じになる.
  * 日時はトークンの持ち主のタイムゾーンで読み書きする（オフセット付きの ISO 8601 も受け付ける）.
+ * oauth: Claude Code などに OAuth（sruru）で使わせるとき、リソースのメタデータと 401 の場所の知らせを出す.
  */
-final class McpRoutes(api: HttpRoutes[IO], sessions: SessionAuth, publicUrl: String, version: String)
+final class McpRoutes(api: HttpRoutes[IO],
+                      sessions: SessionAuth,
+                      publicUrl: String,
+                      version: String,
+                      oauth: Option[McpServer.OAuthResource] = None)
   extends Http4sDsl[IO] {
 
   // POST /mcp（JSON-RPC）と GET・DELETE /mcp（405）は sbirds.mcp.McpServer
@@ -407,7 +412,13 @@ final class McpRoutes(api: HttpRoutes[IO], sessions: SessionAuth, publicUrl: Str
   // ------------------------------------------------------------------ MCP の枠（sbirds.mcp.McpServer）に差し込む、skaka の部分
 
   private lazy val host = new McpServer.Host[Principal, Ctx] {
-    val settings = McpServer.Settings("skaka", toolFailed = ErrorCode.McpToolFailed, version = version, maxBatch = 50)
+    val settings = McpServer.Settings(
+      "skaka",
+      toolFailed = ErrorCode.McpToolFailed,
+      version = version,
+      maxBatch = 50,
+      oauth = oauth
+    )
     val tools = McpRoutes.this.tools
     def session(req: Request[IO], auth: Authorization) =
       sessions.fromRequest(Request[IO](Method.POST, Uri.unsafeFromString("/mcp")).putHeaders(auth))
