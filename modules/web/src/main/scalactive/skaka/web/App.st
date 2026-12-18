@@ -56,6 +56,7 @@ def schedulers = Store.scheduler.mapC(_.toList)
       <RouterLink to="/meetings" active-class="active">履歴</RouterLink>
     </nav>
     <div class="spacer"></div>
+    <AppSwitcher />
     <div v-if="loggedIn" class="me" v-click-outside="s.menu := false">
       <button class="ghost me-btn" @click="s.menu := !s.menu.v"><Avatar :user="meBrief.v" :size="30" /></button>
       <div v-if="s.menu" class="menu" @click="s.menu := false">
