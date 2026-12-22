@@ -1,6 +1,7 @@
 package skaka.api
 
 import sbirds.http.{Errors, HttpParts, OidcLoginFlow}
+import sbirds.shared.LibErrorCode
 import skaka.core.ErrorCode
 import sbirds.shared.AppError
 import cats.effect.*
@@ -19,7 +20,7 @@ import java.util.UUID
 /** ログイン（OIDC・開発用）・ログアウト・自分の情報・ユーザーの検索. */
 final class AuthRoutes(d: ApiRoutes.Deps) extends RouteSupport {
 
-  import d.{oidc, users, rooms, cfg, idp}
+  import d.{oidc, users, rooms, cfg, idp, avatarSync}
   val sessions: SessionAuth = d.sessions
 
   val routes: HttpRoutes[IO] = HttpRoutes.of[IO] {
@@ -147,15 +148,29 @@ final class AuthRoutes(d: ApiRoutes.Deps) extends RouteSupport {
       }
     )
 
+  /**
+   * アイコンを sruru と連携しているあいだは、自分では保存せず sruru に送る（sruru のアイコンになり、ほかのサービスにも出る）.
+   * sub は全員にある（開発用のログインは OIDC なしのときだけで、そのときは連携しない）.
+   */
   private def putMeAvatar(req: Request[IO]): IO[Response[IO]] =
     authed(req) { u =>
       withImage(req, AvatarImage.MaxBytes, ErrorCode.AvatarTooLarge, ErrorCode.AvatarTypeUnsupported)((ct, data) =>
-        users.saveAvatar(u.id, ct, data) *> me(u)
+        if avatarSync.enabled then toIdp(u, avatarSync.upload(u.sub, data, ct))
+        else users.saveAvatar(u.id, ct, data) *> me(u)
       )
     }
 
   private def deleteMeAvatar(req: Request[IO]): IO[Response[IO]] =
-    authed(req)(u => users.deleteAvatar(u.id) *> me(u))
+    authed(req)(u =>
+      if avatarSync.enabled then toIdp(u, avatarSync.remove(u.sub)) else users.deleteAvatar(u.id) *> me(u)
+    )
+
+  /** sruru のアイコンを変えたら、表示の URL（IdP のアイコン）に版を付け直して返す. 保存したアイコンには触らない. */
+  private def toIdp(u: User, change: IO[Either[String, Unit]]): IO[Response[IO]] =
+    change.flatMap {
+      case Left(e) => Errors.respond(LibErrorCode.AvatarSyncUploadFailed, e)
+      case Right(_) => users.bustIdpAvatar(u.id, Instant.now()) *> me(u)
+    }
 
   private def getUserAvatar(req: Request[IO], id: UUID): IO[Response[IO]] =
     authed(req) { _ =>

@@ -29,7 +29,8 @@ object ApiRoutes {
                         recorder: Option[Recorder] = None,
                         stt: Option[SpeechToText] = None,
                         minutes: Option[MinutesService] = None,
-                        mcpOAuth: Option[sbirds.mcp.McpServer.OAuthResource] = None)
+                        mcpOAuth: Option[sbirds.mcp.McpServer.OAuthResource] = None,
+                        avatarSync: sbirds.http.AvatarSync = sbirds.http.AvatarSync.none)
 
   /** REST API と MCP（WebSocket は SignalRoutes）. */
   def apply(d: Deps): HttpRoutes[IO] = {

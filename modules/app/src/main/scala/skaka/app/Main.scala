@@ -14,7 +14,7 @@ import sbirds.auth.{Crypto, IdpDirectory, OidcClient, OidcConfig}
 import skaka.auth.SecretBox
 import skaka.db.*
 import sbirds.observe.{HttpClientTelemetry, HttpTelemetry, Metrics, RumRoutes, Telemetry}
-import sbirds.http.{Errors, Health, Spa, UserEventRoutes, UserReconciler}
+import sbirds.http.{AvatarSync, Errors, Health, Spa, UserEventRoutes, UserReconciler}
 import skaka.core.ErrorCode
 
 import scala.concurrent.duration.*
@@ -146,6 +146,9 @@ object Main extends IOApp.Simple {
         // IdP（sruru）で使えなくなった利用者を止める（知らせの受け口と、1 日 1 回の照らし合わせ. OIDC を使うときだけ）
         idpEvents = new IdpUserEvents(users, hub)
         directory = new IdpDirectory(http, cfg.oidc)
+        // アイコンの sruru との連携の設定を定期的に読む（OIDC なしなら常に無効）
+        avatarSync = new AvatarSync(directory)
+        _ <- avatarSync.poll()().background
         _ <- UserReconciler.optional(oidc, http, lock, idpEvents)(users.oidcSubs).background
         // 保存した skawau のトークンが、連携を始めた利用者のものかを確かめる（別のアカウントで許可されたものを消す）
         _ <- skFiles.traverse_(f => SkawauRoutes.accountCheck(f.client, sklinks, box, lock)).background
@@ -170,7 +173,8 @@ object Main extends IOApp.Simple {
             minutes,
             cfg.oidc.map(o =>
               sbirds.mcp.McpServer.OAuthResource(mcpResource, o.issuer, List("skaka:read", "skaka:write"))
-            )
+            ),
+            avatarSync
           )) <+> RumRoutes.routes <+> new PushRoutes(pushStore, push, sess).routes
         // ログイン・OAuth の認可は IP ごとに回数を制限する（本文の上限・ヘッダーの内側）
         limited = RateLimit(app, cfg.api.rateLimit)
