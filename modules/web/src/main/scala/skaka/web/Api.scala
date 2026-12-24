@@ -28,11 +28,6 @@ object Api extends sbirds.web.ApiBase {
 
   def clientConfig(): Future[ClientConfigDto] = get[ClientConfigDto]("/api/client-config")
   def me(): Future[MeDto] = get[MeDto]("/api/me")
-  def devLogin(name: String, email: String, returnTo: String): Future[Json] =
-    post[Json](
-      "/auth/dev-login",
-      Json.obj("name" -> name.asJson, "email" -> email.asJson, "returnTo" -> returnTo.asJson)
-    )
   def logout(): Future[String] = post[Json]("/auth/logout").map(_.hcursor.get[String]("redirect").getOrElse("/"))
   def users(q: String): Future[List[UserBrief]] = get[List[UserBrief]]("/api/users?q=" + enc(q))
   def updateMe(r: UpdateMeReq): Future[MeDto] = patch[MeDto]("/api/me", r.asJson)

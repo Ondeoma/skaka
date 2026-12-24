@@ -76,7 +76,7 @@ def name(slug: String): String = AppNames.of(slug).v
       <h2>表示と音（この端末）</h2>
       <label class="field"><span>画面の色</span>
         <select v-model="s.theme"><option v-for="t in Theme.options" :value="t._1">{{ t._2 }}</option></select></label>
-      <label class="row"><input type="checkbox" :checked="Sound.enabled" @change="Sound.set(Dom.checked(event))"> 会議中に入退室・チャットの音を鳴らす</label>
+      <label class="row"><input type="checkbox" :checked="Sound.enabled" @change="Sound.set(event.checked)"> 会議中に入退室・チャットの音を鳴らす</label>
     </section>
     <section class="panel">
       <h2>通知（この端末）</h2>

@@ -18,12 +18,7 @@ def bgs = computed {
 }
 def bgClass(id: String) = Background.mode.mapC(m => if (m == id) "bg on" else "bg")
 def bgStyle(img: String): String = if (img.nonEmpty) s"background-image: url('$img')" else ""
-def pick(e: org.scalajs.dom.Event): Unit = {
-  val in = e.target.asInstanceOf[org.scalajs.dom.HTMLInputElement]
-  if (in.files.length > 0) Background.upload(in.files(0))
-  in.value = ""
-}
-def int(e: org.scalajs.dom.Event): Int = Dom.value(e).toIntOption.getOrElse(0)
+def int(e: org.scalajs.dom.Event): Int = e.value.toIntOption.getOrElse(0)
 def bitrate = computed { Quality.resolution.v; Quality.fps.v; Quality.video.v; s"相手1人あたり最大 ${Quality.videoBitrate(1) / 1000} kbps（人数が増えると自動で下げます）" }
 </script>
 
@@ -31,19 +26,19 @@ def bitrate = computed { Quality.resolution.v; Quality.fps.v; Quality.video.v; s
   <Modal :onClose="props.onClose">
     <h2>{{ props.title }}</h2>
     <label class="field"><span>マイク</span>
-      <select :value='current("audioinput")' @change='Meeting.setDevice("audioinput", Dom.value(event))'>
+      <select :value='current("audioinput")' @change='Meeting.setDevice("audioinput", event.value)'>
         <option value="">既定</option>
         <option v-for='d in list("audioinput")' :value="d._1">{{ d._2 }}</option>
       </select></label>
     <p v-if="Meeting.micError.mapC(_.nonEmpty)" class="error small">マイク: {{ Meeting.micError }}</p>
     <label class="field"><span>カメラ</span>
-      <select :value='current("videoinput")' @change='Meeting.setDevice("videoinput", Dom.value(event))'>
+      <select :value='current("videoinput")' @change='Meeting.setDevice("videoinput", event.value)'>
         <option value="">既定</option>
         <option v-for='d in list("videoinput")' :value="d._1">{{ d._2 }}</option>
       </select></label>
     <p v-if="Meeting.camError.mapC(_.nonEmpty)" class="error small">カメラ: {{ Meeting.camError }}</p>
     <label v-if="speakerSupported" class="field"><span>スピーカー</span>
-      <select :value='current("audiooutput")' @change='Meeting.setDevice("audiooutput", Dom.value(event))'>
+      <select :value='current("audiooutput")' @change='Meeting.setDevice("audiooutput", event.value)'>
         <option value="">既定</option>
         <option v-for='d in list("audiooutput")' :value="d._1">{{ d._2 }}</option>
       </select></label>
@@ -53,7 +48,7 @@ def bitrate = computed { Quality.resolution.v; Quality.fps.v; Quality.video.v; s
         <span v-if='b._3.isEmpty' class="ic">{{ if (b._1 == "none") "🚫" else if (b._1 == "blur") "💧" else "🌫" }}</span>
         <span class="lb">{{ b._2 }}</span></button>
       <label class="bg add" title="画像を選ぶ">＋<span class="lb">画像を選ぶ</span>
-        <input type="file" accept="image/*" @change="pick(event)"></label>
+        <input type="file" accept="image/*" @change="sbirds.web.Dom.takeFiles(event).headOption.foreach(Background.upload)"></label>
     </div>
     <p class="small muted">人物を切り抜いて背景をぼかす・差し替えます。処理はこの端末の中で行い、映像を外に送ることはありません（初回は数秒かかります）。</p>
     <h3>送る映像の品質</h3>
@@ -67,23 +62,23 @@ def bitrate = computed { Quality.resolution.v; Quality.fps.v; Quality.video.v; s
           <option v-for="o in Quality.frameRates" :value="o._1.toString">{{ o._2 }}</option>
         </select></label>
       <label class="field"><span>画質（送る量）</span>
-        <select :value="Quality.video" @change='Quality.setStr(Quality.video, "q.video", Dom.value(event), "bitrate")'>
+        <select :value="Quality.video" @change='Quality.setStr(Quality.video, "q.video", event.value, "bitrate")'>
           <option v-for="o in Quality.videoModes" :value="o._1">{{ o._2 }}</option>
         </select></label>
       <label class="field"><span>画面共有</span>
-        <select :value="Quality.screen" @change='Quality.setStr(Quality.screen, "q.screen", Dom.value(event), "screen")'>
+        <select :value="Quality.screen" @change='Quality.setStr(Quality.screen, "q.screen", event.value, "screen")'>
           <option v-for="o in Quality.screenModes" :value="o._1">{{ o._2 }}</option>
         </select></label>
     </div>
     <p class="small muted">{{ bitrate }}<span v-if="info.mapC(_.nonEmpty)">・いまのカメラ: {{ info }}</span></p>
     <p class="small muted">カメラが対応していない解像度・フレームレートは、近いものになります。</p>
     <h3>送る音声</h3>
-    <label class="row"><input type="checkbox" :checked="Quality.echo" @change='Quality.setBool(Quality.echo, "q.echo", Dom.checked(event), "audio")'> エコーを除く（スピーカーで聞くとき）</label>
-    <label class="row"><input type="checkbox" :checked="Quality.noise" @change='Quality.setBool(Quality.noise, "q.noise", Dom.checked(event), "audio")'> 雑音を抑える</label>
-    <label class="row"><input type="checkbox" :checked="Quality.gain" @change='Quality.setBool(Quality.gain, "q.gain", Dom.checked(event), "audio")'> 音量を自動で調整する</label>
-    <label class="row"><input type="checkbox" :checked="Quality.hifi" @change='Quality.setBool(Quality.hifi, "q.hifi", Dom.checked(event), "audio")'> 高音質（128kbps. 楽器・音楽を流すときは、上の3つを外すと原音に近くなります）</label>
+    <label class="row"><input type="checkbox" :checked="Quality.echo" @change='Quality.setBool(Quality.echo, "q.echo", event.checked, "audio")'> エコーを除く（スピーカーで聞くとき）</label>
+    <label class="row"><input type="checkbox" :checked="Quality.noise" @change='Quality.setBool(Quality.noise, "q.noise", event.checked, "audio")'> 雑音を抑える</label>
+    <label class="row"><input type="checkbox" :checked="Quality.gain" @change='Quality.setBool(Quality.gain, "q.gain", event.checked, "audio")'> 音量を自動で調整する</label>
+    <label class="row"><input type="checkbox" :checked="Quality.hifi" @change='Quality.setBool(Quality.hifi, "q.hifi", event.checked, "audio")'> 高音質（128kbps. 楽器・音楽を流すときは、上の3つを外すと原音に近くなります）</label>
     <h3>その他</h3>
-    <label class="row"><input type="checkbox" :checked="Sound.enabled" @change="Sound.set(Dom.checked(event))"> 入退室・チャットの音を鳴らす</label>
+    <label class="row"><input type="checkbox" :checked="Sound.enabled" @change="Sound.set(event.checked)"> 入退室・チャットの音を鳴らす</label>
     <div class="actions"><button class="primary" @click="props.onClose(())">閉じる</button></div>
   </Modal>
 </template>

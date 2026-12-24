@@ -26,8 +26,7 @@ def send(s: State): Unit = {
 
 def key(s: State, ev: dom.Event): Unit = {
   val e = ev.asInstanceOf[dom.KeyboardEvent]
-  val composing = ev.asInstanceOf[scala.scalajs.js.Dynamic].isComposing.asInstanceOf[Boolean]
-  if (e.key == "Enter" && !e.shiftKey && !composing) { e.preventDefault(); send(s) }
+  if (e.key == "Enter" && !e.shiftKey) { e.preventDefault(); send(s) }
 }
 
 def mine(m: ChatMsg): Boolean = m.from == Meeting.selfId
@@ -67,7 +66,7 @@ def empty = Meeting.chat.mapC(_.isEmpty)
         <option v-for="p in Meeting.peers" :value="p.id">{{ p.name }} さんへ（個別）</option>
       </select>
       <div class="row">
-        <textarea v-model="s.text" rows="2" maxlength="2000" placeholder="メッセージ（Enter で送信、Shift+Enter で改行）" @keydown="key(s, event)"></textarea>
+        <textarea v-model="s.text" rows="2" maxlength="2000" placeholder="メッセージ（Enter で送信、Shift+Enter で改行）" @keydown.noime="key(s, event)"></textarea>
         <button type="submit" class="primary">送信</button>
       </div>
     </form>
