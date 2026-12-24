@@ -24,7 +24,7 @@ def hasVideo(props: Props): Boolean = {
 }
 
 def stream(props: Props): Option[js.Dynamic] =
-  if (props.tile.peer == "self") Meeting.local else Meeting.streamOf(props.tile.peer, props.tile.screen)
+  if (props.tile.peer == "self") { if (props.tile.screen) Meeting.ownScreen else Meeting.local } else Meeting.streamOf(props.tile.peer, props.tile.screen)
 
 def attach(s: State, props: Props): Unit = s.video.foreach { v =>
   val want = stream(props).orNull
@@ -41,7 +41,7 @@ def mounted(s: State, props: Props): Unit = {
 def name(props: Props): String = {
   // ゲストはメンバーの名前を名乗れるので、見分けられるようにする
   val n = info(props).map(p => p.name + (if (p.guest) "（ゲスト）" else "")).getOrElse("")
-  if (props.tile.screen) s"$n の画面" else if (props.tile.peer == "self") s"$n（あなた）" else n
+  if (props.tile.screen && props.tile.peer == "self") "共有中のあなたの画面" else if (props.tile.screen) s"$n の画面" else if (props.tile.peer == "self") s"$n（あなた）" else n
 }
 def micOff(props: Props): Boolean = !props.tile.screen && info(props).exists(!_.media.audio)
 def handUp(props: Props): Boolean = !props.tile.screen && info(props).exists(_.media.hand)
@@ -53,6 +53,8 @@ def cls(props: Props): String = {
   List(Some("tile"), Option.when(speaking)("speaking"), Option.when(props.tile.screen)("screen"), Option.when(props.small)("small"),
     Option.when(props.tile.peer == "self" && !props.tile.screen)("mirror")).flatten.mkString(" ")
 }
+/** 自分が共有している画面は、確かめるための小さな枠だけ. */
+def canPin(props: Props): Boolean = !(props.tile.screen && props.tile.peer == "self")
 def pinned(props: Props): Boolean = Meeting.pinned.v.contains(props.tile.key)
 def togglePin(props: Props): Unit = Meeting.pinned := (if (pinned(props)) None else Some(props.tile.key))
 def avatarSize(props: Props): Int = if (props.small) 44 else 88
@@ -71,7 +73,7 @@ def full(s: State): Unit = s.video.foreach(v => scala.util.Try(v.asInstanceOf[js
     <div v-if="handUp(props)" class="hand" title="挙手">✋</div>
     <div v-if='link(props) == "failed" || link(props) == "disconnected"' class="warn">接続が不安定です</div>
     <div v-else-if='link(props) != "connected"' class="warn">接続しています…</div>
-    <button class="pin" :title='if (pinned(props)) "固定を外す" else "大きく表示"' @click="togglePin(props)">{{ if (pinned(props)) "📌" else "⤢" }}</button>
+    <button v-if="canPin(props)" class="pin" :title='if (pinned(props)) "固定を外す" else "大きく表示"' @click="togglePin(props)">{{ if (pinned(props)) "📌" else "⤢" }}</button>
   </div>
 </template>
 

@@ -61,6 +61,7 @@ enum ErrorCode(val code: String, val status: Int, val message: String) extends s
   case PeerUnresponsive extends ErrorCode("SKAKA-2021", 408, "接続が切れました（応答がありません）")
   case PeerTooSlow extends ErrorCode("SKAKA-2022", 503, "接続が切れました（受け取りが追いつきません）")
   case RoomCodeUnavailable extends ErrorCode("SKAKA-2024", 503, "会議室のコードを作れませんでした。もう一度試してください")
+  case SignalTooLarge extends ErrorCode("SKAKA-2025", 413, "接続の取り決めが大きすぎるため、相手に送れませんでした（映像や音が届かないことがあります）")
   case RoomFullOnAdmit extends ErrorCode("SKAKA-2023", 409, "会議室が満員のため、入れられません")
   case RecordingStorageNotConfigured extends ErrorCode("SKAKA-3001", 503, "録画の保存先（skawau）が設定されていません")
   case SkawauNotLinked extends ErrorCode("SKAKA-3002", 409, "skawau と連携していません。設定の画面で「skawau と連携する」を押してください")

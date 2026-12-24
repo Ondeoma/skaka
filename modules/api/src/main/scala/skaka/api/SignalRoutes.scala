@@ -13,7 +13,7 @@ import skaka.shared.*
 /** 会議中のやり取り（WebSocket）. 切符は POST /api/rooms/{code}/join で発行する. */
 object SignalRoutes {
 
-  /** 1つのメッセージの上限（SDP は数 KB. それより大きいものは読まない）. */
+  /** 1つのメッセージの上限（中継する SDP の上限 Conference.MaxSignal が収まる大きさ. それより大きいものは読まない）. */
   val MaxFrame = 64 * 1024
 
   def apply(hub: Hub, ws: WebSocketBuilder[IO]): HttpRoutes[IO] = {

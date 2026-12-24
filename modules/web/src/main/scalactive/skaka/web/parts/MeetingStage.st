@@ -83,6 +83,7 @@ def grid = computed {
   val rows = (n + cols - 1) / cols
   s"grid-template-columns: repeat($cols, minmax(0, 1fr)); grid-template-rows: repeat($rows, minmax(0, 1fr))"
 }
+val ownScreen = Tile("self/screen", "self", screen = true)
 def stageTile = computed { Meeting.stage.v.flatMap(k => Meeting.tiles.v.find(_.key == k)).toList }
 def strip = computed { Meeting.tiles.v.filterNot(t => Meeting.stage.v.contains(t.key)) }
 def gallery = Meeting.effectiveLayout.mapC(_ == "gallery")
@@ -111,7 +112,7 @@ def rstyle(r: Reaction): String = s"left: ${r.left}%"
 
     <div class="body">
       <div class="videos">
-        <div v-if="Meeting.sharing" class="banner">画面を共有しています <button class="small" @click="Meeting.stopShare()">共有を停止</button></div>
+        <div v-if="Meeting.sharing" class="banner sharing"><span class="own"><VideoTile :tile="ownScreen" :small="true" /></span>画面を共有しています <button class="small" @click="Meeting.stopShare()">共有を停止</button></div>
         <div v-if="knock" class="banner knock">待機室に {{ Meeting.lobby.v.size }} 人います
           <button class="small primary" @click='togglePanel("people")'>確認する</button></div>
         <div v-if="gallery.v" class="gallery" :style="grid">
@@ -195,6 +196,7 @@ def rstyle(r: Reaction): String = s"left: ${r.left}%"
 .banner { display: flex; gap: .6rem; align-items: center; justify-content: center; background: rgba(59, 130, 246, .25); border-radius: 8px; padding: .3rem .6rem; font-size: .85rem; }
 .banner.knock { background: rgba(217, 119, 6, .3); }
 .banner button { color: inherit; }
+.banner .own { width: 128px; height: 72px; flex: none; }
 .panel-side { width: 340px; flex: none; background: var(--bg); color: var(--fg); border-radius: 12px 0 0 12px; margin: .4rem 0; display: flex; flex-direction: column; min-height: 0; }
 .phead { display: flex; justify-content: space-between; align-items: center; padding: .5rem .7rem; border-bottom: 1px solid var(--line); }
 .controls { display: flex; gap: .35rem; justify-content: center; align-items: center; padding: .5rem; flex-wrap: wrap; }

@@ -4,7 +4,9 @@ import skaka.shared.UserBrief
 import sbirds.web.Person
 
 // sbirds-lib の画面の部品（.st からは skaka.web.* として見える）
-export sbirds.web.{ApiError, AppNames, Backdrop, Dialog, DialogReq, Dom, Fallback, Images, Observe, Person, Pwa, Toasts}
+export sbirds.web.{
+  ApiError, AppNames, Backdrop, Dialog, DialogReq, Dom, Fallback, Images, Observe, Person, Pwa, ScreenCapture, Toasts
+}
 
 /** アイコン（parts/Avatar）に出す人. */
 extension (u: UserBrief) def person: Person = Person(u.id.toString, u.name, u.avatarUrl)

@@ -345,25 +345,32 @@ object Meeting {
 
   def toggleShare(): Unit = if (sharing.v) stopShare() else startShare()
 
+  /** 自分が共有している画面（自分の画面に小さく出す）. */
+  def ownScreen: Option[js.Dynamic] = screen
+
+  private def othersSharing: Boolean = peers.v.exists(_.media.screen.isDefined)
+
   private def startShare(): Unit =
-    if (js.isUndefined(mediaDevices) || js.isUndefined(mediaDevices.getDisplayMedia))
-      Toasts.show("このブラウザは画面の共有に対応していません", error = true)
-    else if (peers.v.exists(_.media.screen.isDefined)) Toasts.show("ほかの人が画面を共有しています", error = true)
+    if (othersSharing) Toasts.show("ほかの人が画面を共有しています", error = true)
     else
-      mediaDevices.getDisplayMedia(js.Dynamic.literal(video = screenConstraint, audio = true))
-        .asInstanceOf[js.Promise[js.Dynamic]].toFuture.onComplete {
-          case Success(s) =>
-            screen = Some(s)
-            tracks(s, "video").foreach { t =>
-              t.contentHint = screenHint
-              // ブラウザの「共有を停止」で止めたとき
-              t.onended = (_: js.Any) => stopShare()
-            }
-            conns.values.foreach(_.addScreen(s))
-            sharing := true
-            publish()
-          case Failure(_) => () // 選ぶのをやめた
+      ScreenCapture.pick(Prefs, screenConstraint) { s =>
+        // 選んでいる間に会議が終わった・ほかの人が共有を始めた
+        if (phase.v != "in" || sharing.v || othersSharing) {
+          s.getTracks().asInstanceOf[js.Array[js.Dynamic]].foreach(_.stop())
+          if (othersSharing) Toasts.show("ほかの人が画面を共有しています", error = true)
+        } else {
+          screen = Some(s)
+          tracks(s, "video").foreach { t =>
+            t.contentHint = screenHint
+            // ブラウザの「共有を停止」で止めたとき
+            t.onended = (_: js.Any) => stopShare()
+          }
+          conns.values.foreach(_.addScreen(s))
+          sharing := true
+          publish()
+          ScreenCapture.watchFrames(s, () => screen.contains(s))
         }
+      }
 
   def stopShare(): Unit = if (sharing.v) {
     screen.foreach(s => tracks(s, "video").foreach(_.stop()))
@@ -627,10 +634,23 @@ object Meeting {
       dom.document.body.appendChild(el)
       sink(el)
       audioEls += s"$peer/$sid" -> el
-      s.onremovetrack = (_: js.Any) => streams := streams.v + 1
+      s.onremovetrack = (_: js.Any) => {
+        // 画面共有が終わった: 残しておくと、カメラの映像と取り違える
+        if (s.getTracks().asInstanceOf[js.Array[js.Dynamic]].isEmpty) forget(peer, sid)
+        streams := streams.v + 1
+      }
       watchSpeaking(peer, s)
     }
     streams := streams.v + 1
+  }
+
+  /** 終わった MediaStream を片付ける. */
+  private def forget(peer: String, sid: String): Unit = {
+    val key = s"$peer/$sid"
+    remote = remote.updatedWith(peer)(_.map(_ - sid))
+    audioEls.get(key).foreach { el => el.asInstanceOf[js.Dynamic].srcObject = null; el.remove() }
+    audioEls -= key
+    stopSpeaking(key)
   }
 
   /** 1人の相手との RTCPeerConnection. */

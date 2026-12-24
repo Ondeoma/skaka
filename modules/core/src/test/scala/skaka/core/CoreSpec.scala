@@ -210,11 +210,20 @@ class CoreSpec extends munit.FunSuite {
     assertEquals(l3.removed, Set.empty[UUID])
   }
 
-  test("中継は自分あて・大きすぎるものを捨てる. 画面共有の id は短く切る") {
+  test("中継は自分あてを捨て、大きすぎるものは本人に知らせる. 画面共有の id は短く切る") {
     val (l, _) = withPeers()(peer("a", Some(owner)), peer("b", Some(other)))
     assertEquals(Conference.handle(l, "a", ClientMsg.Signal("a", Json.obj()), now, fresh)._2, Nil)
     val big = Json.fromString("x" * (Conference.MaxSignal + 1))
-    assertEquals(Conference.handle(l, "a", ClientMsg.Signal("b", big), now, fresh)._2, Nil)
+    assertEquals(
+      Conference.handle(l, "a", ClientMsg.Signal("b", big), now, fresh)._2,
+      List(Effect.Send("a", Conference.error(ErrorCode.SignalTooLarge)))
+    )
+    // カメラ・マイクに画面共有を足したときの SDP（約 20KB）は届く
+    val share = Json.fromString("x" * (32 * 1024))
+    assertEquals(
+      Conference.handle(l, "a", ClientMsg.Signal("b", share), now, fresh)._2,
+      List(Effect.Send("b", ServerMsg.Signal("a", share)))
+    )
     val st = MediaState(audio = true, video = true, screen = Some("s" * 1000))
     val (l2, fx) = Conference.handle(l, "a", ClientMsg.Media(st), now, fresh)
     assertEquals(l2.peer("a").flatMap(_.media.screen).map(_.length), Some(Conference.MaxScreenId))

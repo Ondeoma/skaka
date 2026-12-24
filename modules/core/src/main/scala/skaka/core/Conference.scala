@@ -78,8 +78,11 @@ object Conference {
   /** 待機室に待てる人数（入っている人とは別に数える. ゲストが待機室を埋めても、会議に入れなくならないように）. */
   val MaxWaiting = 20
 
-  /** 中継する SDP・ICE の大きさの上限（JSON の文字数. SDP は数 KB）. */
-  val MaxSignal = 16 * 1024
+  /**
+   * 中継する SDP・ICE の大きさの上限（JSON の文字数. 1つのメッセージの上限 SignalRoutes.MaxFrame より小さくする）.
+   * SDP は送る枠の数だけ大きくなる: カメラ・マイクだけで約 14KB、画面共有を足すと約 20KB（Chrome 156. 対応するコーデックが増えると伸びる）.
+   */
+  val MaxSignal = 48 * 1024
 
   /** 画面共有の MediaStream の id の長さの上限. */
   val MaxScreenId = 100
@@ -215,9 +218,11 @@ object Conference {
   private def fromPeer(l: Live, me: PeerInfo, msg: ClientMsg, now: Instant, fresh: () => UUID): R = msg match {
     case ClientMsg.Ping() => (l, List(Effect.Send(me.id, ServerMsg.Pong())))
 
-    // 自分あては中継しない（自分のキューに溜められないように）. 大きすぎるものは捨てる
+    // 自分あては中継しない（自分のキューに溜められないように）. 大きすぎるものは中継せず、本人に知らせる
+    // （黙って捨てると、相手に映像が届かない理由が分からない）
     case ClientMsg.Signal(target, data) =>
-      if target == me.id || data.noSpaces.length > MaxSignal then (l, Nil)
+      if target == me.id then (l, Nil)
+      else if data.noSpaces.length > MaxSignal then fail(l, me.id, ErrorCode.SignalTooLarge)
       else (l, l.peer(target).map(t => Effect.Send(t.id, ServerMsg.Signal(me.id, data))).toList)
 
     case ClientMsg.Media(st0) =>
