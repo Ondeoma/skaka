@@ -210,7 +210,7 @@ def rstyle(r: Reaction): String = s"left: ${r.left}%"
 .ctl.off { background: #dc2626; color: #fff; }
 .ctl.active { background: #2563eb; color: #fff; }
 .ctl.leave { background: #dc2626; color: #fff; margin-left: .6rem; }
-.dot-n { position: absolute; top: .1rem; right: .5rem; background: #ef4444; color: #fff; font-style: normal; font-size: .65rem; border-radius: 999px; padding: 0 .35rem; }
+.dot-n { position: absolute; top: .1rem; right: .5rem; background: #dc2626; color: #fff; font-style: normal; font-size: .65rem; border-radius: 999px; padding: 0 .35rem; }
 .pop { position: relative; }
 .popup { position: absolute; bottom: 4rem; left: 50%; transform: translateX(-50%); background: var(--surface); color: var(--fg); border: 1px solid var(--line);
   border-radius: 12px; box-shadow: var(--shadow); padding: .3rem; z-index: 20; }

@@ -155,7 +155,7 @@ def meAvatar = Store.me.mapC(_.map(_.brief.person))
 .noimg { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; color: #d1d5db; }
 .toggles { position: absolute; bottom: 1rem; left: 0; right: 0; display: flex; gap: .8rem; justify-content: center; }
 .round { width: 3.8rem; height: 3.8rem; padding: 0; box-shadow: 0 2px 8px rgba(0, 0, 0, .25); border-radius: 50%; justify-content: center; font-size: 1.3rem; background: rgba(255, 255, 255, .9); border: none; color: #111; }
-.round.off { background: #f87171; color: #fff; }
+.round.off { background: #dc2626; color: #fff; }
 .round img { width: 2.1rem; height: 2.1rem; pointer-events: none; }
 .round:hover img { transform: scale(1.08); }
 .info { width: 340px; max-width: 100%; }
