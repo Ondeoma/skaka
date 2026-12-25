@@ -1281,6 +1281,19 @@ class FlowSpec extends munit.CatsEffectSuite {
     }
   }
 
+  test("値の変更の知らせで、名前・メールアドレス・画像をログインを待たずに合わせる") {
+    withIdp { (users, h) =>
+      for {
+        c <- login("改名 する人", "idp-rename@example.com")
+        sub <- subOf(users, c)
+        _ <- Database.transactor(dbCfg).use(xa => sbirds.testkit.IdpUpdatedCheck(xa, h, sub))
+        // 確かめていないと明示されたメールアドレスは使わない（ログインと同じ）
+        _ <- h.updated(sub, Json.obj("email" -> "victim@example.com".asJson, "email_verified" -> false.asJson))
+        me <- users.idsByEmail(List("victim@example.com"))
+      } yield assertEquals(me.size, 0)
+    }
+  }
+
   test("/auth/user-events: 偽の JWT は 401、本文が無ければ 400、確かめた知らせで止める・戻す") {
     withIdp { (users, h) =>
       val form = (t: String) =>
