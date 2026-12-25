@@ -65,10 +65,10 @@ final class OAuthRoutes(oauth: OAuthStore, clients: List[OAuthClient], sessions:
            |<title>${OAuthProvider.escape(title)} | skaka</title><link rel="icon" href="/favicon.svg"><style>
            |:root{color-scheme:light dark}body{margin:0;font-family:system-ui,-apple-system,"Hiragino Sans","Noto Sans JP",sans-serif;background:#f1f5f9;color:#1e293b;
            |display:flex;min-height:100vh;align-items:center;justify-content:center;padding:1rem}
-           |@media(prefers-color-scheme:dark){body{background:#0f172a;color:#e2e8f0}.card{background:#1c273d!important;border-color:#283548!important}}
+           |@media(prefers-color-scheme:dark){body{background:#0b111f;color:#e2e8f0}.muted,code{color:#b4c0d0!important}.card{background:#172035!important;border-color:#263246!important}}
            |.card{background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:1.6rem 1.8rem;max-width:440px;width:100%;
            |box-shadow:0 11px 15px -7px rgba(0,0,0,.2),0 24px 38px 3px rgba(0,0,0,.14)}
-           |h1{font-size:1.15rem;margin:0 0 .8rem}p{line-height:1.7;margin:.4rem 0}.muted{color:#64748b;font-size:.85rem}
+           |h1{font-size:1.15rem;margin:0 0 .8rem}p{line-height:1.7;margin:.4rem 0}.muted{color:#475569;font-size:.85rem}
            |.logo{display:flex;align-items:center;gap:.5rem;color:#2563eb;font-weight:800;margin-bottom:.6rem}.logo img{width:28px;height:28px}
            |.actions{display:flex;gap:.6rem;justify-content:flex-end;margin-top:1.2rem}button{font:inherit;border-radius:8px;padding:.5rem 1.1rem;cursor:pointer;
            |border:1px solid #cbd5e1;background:transparent;color:inherit}button.primary{background:#2563eb;border-color:#2563eb;color:#fff}

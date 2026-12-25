@@ -2,7 +2,7 @@
 :root {
   --bg: #ffffff;
   --fg: #1e293b;
-  --muted: #64748b;
+  --muted: #475569;
   --line: #e2e8f0;
   --side: #f8fafc;
   --hover: #f1f5f9;
@@ -25,44 +25,44 @@
 /* 手動の切り替え（data-theme）がなければ OS の設定に従う */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --bg: #0f172a;
+    --bg: #0b111f;
     --fg: #e2e8f0;
-    --muted: #94a3b8;
-    --line: #283548;
-    --side: #131d33;
-    --hover: #1e293b;
+    --muted: #b4c0d0;
+    --line: #263246;
+    --side: #0f1728;
+    --hover: #1a2436;
     --accent: #60a5fa;
     --accent-weak: rgba(96, 165, 250, .16);
     --danger: #f87171;
     --ok: #4ade80;
     --warn: #fbbf24;
-    --col: #111b2f;
-    --card: #1a2540;
+    --col: #0d1525;
+    --card: #151e33;
     --shadow: 0 4px 18px rgba(0, 0, 0, .45);
     color-scheme: dark;
-    --surface: #1c273d;
-    --code-bg: #0a1020;
+    --surface: #172035;
+    --code-bg: #060a14;
     --code-line: #2e3d57;
   }
 }
 :root[data-theme="dark"] {
-  --bg: #0f172a;
+  --bg: #0b111f;
   --fg: #e2e8f0;
-  --muted: #94a3b8;
-  --line: #283548;
-  --side: #131d33;
-  --hover: #1e293b;
+  --muted: #b4c0d0;
+  --line: #263246;
+  --side: #0f1728;
+  --hover: #1a2436;
   --accent: #60a5fa;
   --accent-weak: rgba(96, 165, 250, .16);
   --danger: #f87171;
   --ok: #4ade80;
   --warn: #fbbf24;
-  --col: #111b2f;
-  --card: #1a2540;
+  --col: #0d1525;
+  --card: #151e33;
   --shadow: 0 4px 18px rgba(0, 0, 0, .45);
   color-scheme: dark;
-  --surface: #1c273d;
-  --code-bg: #0a1020;
+  --surface: #172035;
+  --code-bg: #060a14;
   --code-line: #2e3d57;
 }
 
@@ -87,6 +87,8 @@ button, .btn {
 }
 button:hover, .btn:hover { background: var(--hover); text-decoration: none; }
 button:disabled { opacity: .5; cursor: default; }
+/* 入力欄の案内の字（既定の色は暗い地で読みにくい） */
+::placeholder { color: var(--muted); opacity: .85; }
 button.primary, .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 button.primary:hover { filter: brightness(1.08); }
 button.danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, var(--line)); }
@@ -182,7 +184,7 @@ table.list tr.clickable:hover td { background: var(--hover); }
 
 /* 予定のチップ（v-html で描く部分・複数の画面で使うため、スコープなしのスタイル） */
 .ev { color: #fff; border-radius: 5px; font-size: .76rem; line-height: 1.25; overflow: hidden; cursor: pointer; user-select: none; }
-.ev.declined { text-decoration: line-through; opacity: .55; }
+.ev.declined { text-decoration: line-through; opacity: .8; }
 .ev.pending { background: var(--bg) !important; color: var(--fg); border: 1.5px dashed currentColor; }
 .ev.tentative { background-image: repeating-linear-gradient(135deg, rgba(255,255,255,.22) 0 6px, transparent 6px 12px); }
 .ev.busy { opacity: .78; font-style: italic; }
