@@ -83,7 +83,8 @@ def grid = computed {
   val rows = (n + cols - 1) / cols
   s"grid-template-columns: repeat($cols, minmax(0, 1fr)); grid-template-rows: repeat($rows, minmax(0, 1fr))"
 }
-val ownScreen = Tile("self/screen", "self", screen = true)
+/** 自分の共有画面を大きく出しているか（そのときは帯の小さな枠を出さない）. */
+def ownLarge = Meeting.pinned.mapC(_.contains(Meeting.OwnScreen.key))
 def stageTile = computed { Meeting.stage.v.flatMap(k => Meeting.tiles.v.find(_.key == k)).toList }
 def strip = computed { Meeting.tiles.v.filterNot(t => Meeting.stage.v.contains(t.key)) }
 def gallery = Meeting.effectiveLayout.mapC(_ == "gallery")
@@ -112,7 +113,9 @@ def rstyle(r: Reaction): String = s"left: ${r.left}%"
 
     <div class="body">
       <div class="videos">
-        <div v-if="Meeting.sharing" class="banner sharing"><span class="own"><VideoTile :tile="ownScreen" :small="true" /></span>画面を共有しています <button class="small" @click="Meeting.stopShare()">共有を停止</button></div>
+        <div v-if="Meeting.sharing" class="banner sharing"><span v-if="!ownLarge.v" class="own"><VideoTile :tile="Meeting.OwnScreen" :small="true" /></span>画面を共有しています
+          <button class="small" @click="Meeting.togglePin(Meeting.OwnScreen)">{{ if (ownLarge.v) "小さく戻す" else "大きく表示" }}</button>
+          <button class="small" @click="Meeting.stopShare()">共有を停止</button></div>
         <div v-if="knock" class="banner knock">待機室に {{ Meeting.lobby.v.size }} 人います
           <button class="small primary" @click='togglePanel("people")'>確認する</button></div>
         <div v-if="gallery.v" class="gallery" :style="grid">

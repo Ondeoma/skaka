@@ -53,10 +53,7 @@ def cls(props: Props): String = {
   List(Some("tile"), Option.when(speaking)("speaking"), Option.when(props.tile.screen)("screen"), Option.when(props.small)("small"),
     Option.when(props.tile.peer == "self" && !props.tile.screen)("mirror")).flatten.mkString(" ")
 }
-/** 自分が共有している画面は、確かめるための小さな枠だけ. */
-def canPin(props: Props): Boolean = !(props.tile.screen && props.tile.peer == "self")
 def pinned(props: Props): Boolean = Meeting.pinned.v.contains(props.tile.key)
-def togglePin(props: Props): Unit = Meeting.pinned := (if (pinned(props)) None else Some(props.tile.key))
 def avatarSize(props: Props): Int = if (props.small) 44 else 88
 def full(s: State): Unit = s.video.foreach(v => scala.util.Try(v.asInstanceOf[js.Dynamic].requestFullscreen()))
 </script>
@@ -73,7 +70,7 @@ def full(s: State): Unit = s.video.foreach(v => scala.util.Try(v.asInstanceOf[js
     <div v-if="handUp(props)" class="hand" title="挙手">✋</div>
     <div v-if='link(props) == "failed" || link(props) == "disconnected"' class="warn">接続が不安定です</div>
     <div v-else-if='link(props) != "connected"' class="warn">接続しています…</div>
-    <button v-if="canPin(props)" class="pin" :title='if (pinned(props)) "固定を外す" else "大きく表示"' @click="togglePin(props)">{{ if (pinned(props)) "📌" else "⤢" }}</button>
+    <button class="pin" :title='if (pinned(props)) "固定を外す" else "大きく表示"' @click="Meeting.togglePin(props.tile)">{{ if (pinned(props)) "📌" else "⤢" }}</button>
   </div>
 </template>
 

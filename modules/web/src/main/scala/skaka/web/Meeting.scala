@@ -345,8 +345,14 @@ object Meeting {
 
   def toggleShare(): Unit = if (sharing.v) stopShare() else startShare()
 
-  /** 自分が共有している画面（自分の画面に小さく出す）. */
+  /** 自分が共有している画面（自分の画面に小さく出す. 固定すると大きく出す）. */
   def ownScreen: Option[js.Dynamic] = screen
+
+  /** 自分が共有している画面の枠. */
+  val OwnScreen: Tile = Tile("self/screen", "self", screen = true)
+
+  /** 固定する・外す. */
+  def togglePin(t: Tile): Unit = pinned := Option.when(!pinned.v.contains(t.key))(t.key)
 
   private def othersSharing: Boolean = peers.v.exists(_.media.screen.isDefined)
 
@@ -377,6 +383,7 @@ object Meeting {
     screen.foreach(s => tracks(s, "audio").foreach(_.stop()))
     screen = None
     conns.values.foreach(_.removeScreen())
+    if (pinned.v.contains(OwnScreen.key)) pinned := None
     sharing := false
     publish()
   }
@@ -828,11 +835,12 @@ object Meeting {
 
   // ---------------------------------------------------------------- 枠
 
-  /** 画面に並べる枠: 画面共有、自分、相手（入った順）. */
+  /** 画面に並べる枠: 画面共有（自分の分は、固定して大きく見ているときだけ）、自分、相手（入った順）. */
   val tiles: CRV[List[Tile]] = computed {
     streams.v
     val ps = peers.v
-    ps.filter(_.media.screen.isDefined).map(p => Tile(s"${p.id}/screen", p.id, screen = true)) ++
+    Option.when(sharing.v && pinned.v.contains(OwnScreen.key))(OwnScreen).toList ++
+      ps.filter(_.media.screen.isDefined).map(p => Tile(s"${p.id}/screen", p.id, screen = true)) ++
       self.v.toList.map(_ => Tile("self", "self", screen = false)) ++
       ps.map(p => Tile(p.id, p.id, screen = false))
   }

@@ -246,8 +246,8 @@ object Recorder {
     g.fillStyle = "#0b1220"
     g.fillRect(0, 0, W, H)
     val self = Meeting.self.v.map(_ => Tile("self", "self", screen = false)).toList
-    val myShare = Meeting.screen.map(_ => Tile("self/screen", "self", screen = true)).toList
-    val all = myShare ++ Meeting.tiles.v.filter(_.screen) ++ self ++
+    val myShare = Meeting.screen.map(_ => Meeting.OwnScreen).toList
+    val all = myShare ++ Meeting.tiles.v.filter(t => t.screen && t.peer != "self") ++ self ++
       Meeting.tiles.v.filterNot(t => t.screen || t.key == "self")
     all.find(_.screen) match {
       case Some(sh) =>
