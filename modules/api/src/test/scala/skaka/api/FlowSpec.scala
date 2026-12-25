@@ -707,6 +707,36 @@ class FlowSpec extends munit.CatsEffectSuite {
     } yield ()
   }
 
+  /** 会議の表への書き込みを止めておく（読むこと・外部キーの確かめは止めない）. */
+  private def holdMeetingWrites: Resource[IO, Unit] =
+    Resource.make(IO.blocking {
+      val c = java.sql.DriverManager.getConnection(dbCfg.url, dbCfg.user, dbCfg.password)
+      c.setAutoCommit(false)
+      c.createStatement().execute("lock table meeting in share row exclusive mode")
+      c
+    })(c => IO.blocking { c.rollback(); c.close() }).void
+
+  test("録画: 会議の開始がまだ DB に書かれていなくても、書かれるのを待って始める") {
+    for {
+      a <- login("すぐ録る人", "quick@example.com")
+      cn <- call(a, Method.GET, "/api/integrations/skawau/connect").map(location)
+      _ <- call(a, Method.GET, s"/api/integrations/skawau/callback?state=${cn.params("state")}&code=${FakeSkawau.Code}")
+      r <- call(a, Method.POST, "/api/rooms", RoomReq("すぐ録る").asJson).flatMap(json[RoomDto])
+      start = call(a, Method.POST, "/api/recordings", RecordingStartReq(r.code, "video/webm").asJson)
+      f <- holdMeetingWrites.surround(for {
+        ca <- join(Some(a), r.code).flatMap(j => connect(j.ticket))
+        _ <- ca.await { case w: ServerMsg.Welcome => () }
+        f <- start.start
+        _ <- IO.sleep(300.millis)
+      } yield f)
+      res <- f.joinWithNever
+      _ = assertEquals(res.status, Status.Created)
+      rec <- json[RecordingDto](res)
+      _ <- call(a, Method.POST, s"/api/recordings/${rec.id}/finish", RecordingFinishReq(1000).asJson)
+      _ <- saved(a, rec.id)
+    } yield ()
+  }
+
   test("録画: 画面を閉じて断片が届かなくなったら、それまでの分を保存する. 録画中を知らせる表示も消える") {
     val f = fixture()
     for {

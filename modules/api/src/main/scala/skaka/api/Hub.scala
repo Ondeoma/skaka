@@ -24,7 +24,7 @@ final case class Ticket(room: Room, user: Option[User], guestName: Option[String
 final class Hub private (cell: AtomicCell[IO, Hub.State],
                          seen: Ref[IO, Map[String, Instant]],
                          tickets: Ref[IO, Map[String, Ticket]],
-                         dbq: Queue[IO, Effect],
+                         dbq: Queue[IO, Hub.DbTask],
                          notices: Notices,
                          ice: IceConfig,
                          transcription: Boolean) {
@@ -231,8 +231,12 @@ final class Hub private (cell: AtomicCell[IO, Hub.State],
       case Effect.Send(to, m) =>
         (after.conns.get(to) orElse before.conns.get(to)).traverse_(c => withIce(m).flatMap(x => offer(c, Some(x))))
       case Effect.Disconnect(to) => (after.conns.get(to) orElse before.conns.get(to)).traverse_(offer(_, None))
-      case db => dbq.offer(db)
+      case db => dbq.offer(Right(db))
     }
+
+  /** ここまでの DB への書き込みが終わるのを待つ（会議の行を参照するものを書く前に. DB が詰まっていたら、待つのをやめる）. */
+  def flushed: IO[Unit] =
+    Deferred[IO, Unit].flatMap(d => dbq.offer(Left(d)) *> d.get).timeoutTo(Hub.FlushTimeout, IO.unit)
 
   /** キューに入れる. いっぱいなら（受け取りが追いつかない）その接続を切る. */
   private def offer(c: Conn, m: Option[ServerMsg]): IO[Unit] =
@@ -288,7 +292,7 @@ object Hub {
       cell <- Resource.eval(AtomicCell[IO].of(State()))
       seen <- Resource.eval(Ref.of[IO, Map[String, Instant]](Map.empty))
       tickets <- Resource.eval(Ref.of[IO, Map[String, Ticket]](Map.empty))
-      q <- Resource.eval(Queue.unbounded[IO, Effect])
+      q <- Resource.eval(Queue.unbounded[IO, DbTask])
       _ <- writer(q, rooms, meetings).foreverM.background
       hub = new Hub(cell, seen, tickets, q, notices, ice, transcription)
       _ <-
@@ -297,10 +301,13 @@ object Hub {
       )).foreverM.background
     } yield hub
 
+  /** DB への書き込みの列に入れるもの: 書くこと、または「ここまで書き終えた」の合図. */
+  private type DbTask = Either[Deferred[IO, Unit], Effect]
+
   /** DB に履歴を書く（会議の開始・終了・入室・退出・チャットの数もここで数える）. */
-  private def writer(q: Queue[IO, Effect], rooms: RoomStore, meetings: MeetingStore): IO[Unit] = {
+  private def writer(q: Queue[IO, DbTask], rooms: RoomStore, meetings: MeetingStore): IO[Unit] = {
     import sbirds.observe.Metrics.count
-    q.take.flatMap {
+    def write(e: Effect): IO[Unit] = (e match {
       case Effect.StartMeeting(id, room, at) => count("skaka.meetings.started") *> meetings.start(id, room, at)
       case Effect.EndMeeting(id, at) => count("skaka.meetings.ended") *> meetings.end(id, at)
       case Effect.Joined(row, m, p, at) =>
@@ -310,10 +317,17 @@ object Hub {
       case Effect.SaveChat(m, msg, at) => count("skaka.chat.messages") *> meetings.chat(m, msg, at)
       case Effect.SaveTranscript(m, line, _) => count("skaka.transcript.lines") *> meetings.transcript(m, line)
       case _ => IO.unit
-    }.handleErrorWith(e => sbirds.observe.Log.report(ErrorCode.MeetingHistoryWriteFailed, e.toString, e))
+    }).handleErrorWith(e => sbirds.observe.Log.report(ErrorCode.MeetingHistoryWriteFailed, e.toString, e))
+    q.take.flatMap {
+      case Left(done) => done.complete(()).void
+      case Right(e) => write(e)
+    }
   }
 
   val TicketTtl: FiniteDuration = 2.minutes
+
+  /** 書き込みが終わるのを待つ上限. */
+  val FlushTimeout: FiniteDuration = 5.seconds
 
   /** これより長く何も届かない接続は切る（画面の Ping は20秒ごと）. */
   val Silent: FiniteDuration = 75.seconds

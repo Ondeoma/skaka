@@ -110,6 +110,8 @@ final class Recorder private (store: RecordingStore,
         now,
         None
       )
+      // 会議の開始は裏で書くので、会議の行ができてから、それを参照する録画の行を作る
+      _ <- hub.flushed
       _ <- Files[IO].createDirectories(Path(client.cfg.dir))
       _ <- Files[IO].createFile(file(rec.id))
       _ <- store.create(rec)
