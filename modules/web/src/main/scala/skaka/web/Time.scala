@@ -38,6 +38,9 @@ object Time {
   /** 日時の表示（今年なら年を省く）: 11月15日(日) 13:05. */
   def dateTime(instant: String): String = label(dateOf(instant)) + " " + time(instant)
 
+  // いつ書かれたか（1 時間以内は「3分前」）は sbirds-lib
+  export sbirds.web.IsoDates.{at, posted}
+
   /** 日付と時刻（HH:mm）→ 日時（ISO, UTC）. */
   def instant(d: String, hhmm: String): String = {
     val Array(h, m) = (hhmm.split(':') ++ Array("0", "0")).take(2).map(_.toIntOption.getOrElse(0))

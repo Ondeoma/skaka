@@ -101,7 +101,7 @@ def minutesFile(s: State): String = s"minutes-${day(s)}.md"
         <p v-if="mins(s).mapC(_.isEmpty)" class="muted small">{{ if (canAsk(s).v) s"文字起こしとチャットをもとに、${AppNames.of("skakapo").v}（AI エージェント）が議事録と要約を作ります。設定の画面で ${AppNames.of("skakapo").v} と連携してから使ってください。" else "文字起こしもチャットもないため、議事録は作れません。会議中に主催者が「その他」→「文字起こしを始める」を押すと、文字起こしが残ります。" }}</p>
         <div v-for="x in mins(s)" :key="x.id" class="mn">
           <div class="row mhead">
-            <span class="grow small muted">{{ x.by }}・{{ Time.dateTime(x.createdAt) }} <span :class="minClass(x)">{{ MinutesStatus.label(x.status) }}</span></span>
+            <span class="grow small muted">{{ x.by }}・<span :title="Time.dateTime(x.createdAt)">{{ Time.at(x.createdAt) }}</span> <span :class="minClass(x)">{{ MinutesStatus.label(x.status) }}</span></span>
             <a v-if="x.fileUrl.isDefined" class="btn small primary" :href="minFileUrl(x)" target="_blank" rel="noopener" :title='"頼んだ人の " + AppNames.of("skawau").v + " の「skaka 議事録」に保存し、参加したメンバーと共有しています"'>{{ AppNames.of("skawau") }} で開く</a>
             <a class="btn small" :href="x.sessionUrl" target="_blank" rel="noopener" :title='AppNames.of("skakapo").v + " の会話で直してもらえます"'>{{ AppNames.of("skakapo") }} で開く</a>
             <button v-if="x.mine" class="small" @click="refresh(s, x)" :title='AppNames.of("skakapo").v + " で直してもらったあとに、最新の返事を取り込みます"'>取り込み直す</button>

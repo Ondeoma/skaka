@@ -56,7 +56,7 @@ def empty = Meeting.chat.mapC(_.isEmpty)
     <div class="list" ref="s.list">
       <p v-if="empty" class="muted small center">メッセージはまだありません。<br>全員宛のメッセージは会議の履歴に残ります。</p>
       <div v-for="m in Meeting.chat" :key="m.id" :class="cls(m)">
-        <div class="meta"><b>{{ head(m) }}</b> <span class="muted">{{ Time.time(m.at) }}</span></div>
+        <div class="meta"><b>{{ head(m) }}</b> <span class="muted" :title="Time.dateTime(m.at)">{{ Time.posted(m.at) }}</span></div>
         <div class="text"><template v-for="p in parts(m.text)"><a v-if="p._2" :href="p._1" target="_blank" rel="noopener">{{ p._1 }}</a><template v-else>{{ p._1 }}</template></template></div>
       </div>
     </div>
